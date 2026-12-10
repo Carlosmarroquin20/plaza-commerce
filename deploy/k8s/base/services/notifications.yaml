@@ -1,0 +1,40 @@
+# Customer notifications.
+apiVersion: v1
+kind: Service
+metadata:
+  name: notifications
+spec:
+  selector:
+    app.kubernetes.io/name: notifications
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notifications
+  labels:
+    app.kubernetes.io/name: notifications
+    plaza.dev/component: service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notifications
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: notifications
+        plaza.dev/component: service
+    spec:
+      containers:
+        - name: notifications
+          image: plaza-notifications
+          env:
+            - name: ConnectionStrings__notifications
+              valueFrom:
+                secretKeyRef:
+                  name: plaza-database
+                  key: notifications

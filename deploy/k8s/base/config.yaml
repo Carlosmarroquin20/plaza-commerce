@@ -1,0 +1,34 @@
+# Addresses every service may need. A service reads only the ones it uses.
+# Passwords and keys are not here: they are Secrets created at deploy time (deploy/kind/deploy.sh).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plaza-services
+data:
+  ConnectionStrings__kafka: redpanda:9092
+  services__catalog__http__0: http://catalog
+  services__inventory__http__0: http://inventory
+  services__orders__http__0: http://orders
+  services__assistant__http__0: http://assistant
+  services__payment-provider__http__0: http://payment-provider
+---
+# Creates one database and one login role per service, each role owning only its database.
+# Runs once, when the PostgreSQL volume is empty.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+data:
+  10-databases.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    for name in catalog inventory orders payments notifications payment_provider assistant; do
+      password_var="PASSWORD_${name}"
+      psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" \
+        -v name="$name" -v password="${!password_var}" <<'SQL'
+    CREATE ROLE :"name" LOGIN PASSWORD :'password';
+    CREATE DATABASE :"name" OWNER :"name";
+    SQL
+    done
+    # The catalogue's search needs pgvector; creating an extension needs a superuser.
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname catalog -c 'CREATE EXTENSION IF NOT EXISTS vector'

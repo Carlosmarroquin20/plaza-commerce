@@ -1,0 +1,12 @@
+# A throwaway test environment in kind: the demo catalogue is loaded and the gateway is
+# published on a node port that the kind cluster maps to the host (deploy/kind/cluster.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+patches:
+  - path: seed-catalog.yaml
+  - path: seed-inventory.yaml
+  - path: gateway-node-port.yaml
