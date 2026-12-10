@@ -5,7 +5,7 @@
        `dotnet publish -t:PublishContainer`: no Dockerfile to keep in step with the projects. -->
   <PropertyGroup>
     <!-- ASP.NET Core on Ubuntu, chiseled: no shell, no package manager, runs as a non-root user.
-         Pinned by digest; Dependabot proposes updates. -->
+         Pinned by digest. Dependabot does not read this file: the digest is updated by hand. -->
     <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:2721816bf06e13da5a162a9e3ee759ae475697f75730e25cca647976034896e0</ContainerBaseImage>
     <ContainerRepository>$(MSBuildProjectName.ToLowerInvariant().Replace('.', '-'))</ContainerRepository>
     <ContainerRuntimeIdentifier>linux-x64</ContainerRuntimeIdentifier>

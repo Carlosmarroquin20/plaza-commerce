@@ -15,6 +15,25 @@ tokens; no card data exists anywhere in the system.
 Every figure below is produced by the test suite. Reproduce with `dotnet test --solution Plaza.slnx`
 (needs Docker; containers are started by Testcontainers).
 
+### Deployed on Kubernetes (phase 6)
+
+On every pull request and on `main`, the Deploy workflow creates a Kubernetes cluster with
+kind on the CI runner, deploys Plaza from the manifests in [`deploy/k8s`](deploy/k8s), and then
+checks it from inside and outside the cluster.
+
+| Claim | Evidence | How it is measured |
+|---|---|---|
+| A purchase works end to end on the deployed system, through the public API only | Search, place an order with a token, follow it to `Confirmed` over Kafka, find it in "my orders", get a cart from the assistant: 11 of 11 checks pass, and the run fails unless the flow reaches its end | [`deploy/kind/purchase-flow.js`](deploy/kind/purchase-flow.js) (k6) against the gateway's node port |
+| Only the gateway can be reached by a pod with no Plaza role | From such a pod inside the namespace and from one in another namespace: the gateway answers; the seven other services, PostgreSQL and Redpanda all time out (13 checks, each with the gateway as control from the same pod) | [`deploy/kind/network-check.sh`](deploy/kind/network-check.sh) |
+| What production must not expose is closed | In the deployed (Production) gateway, orders need a token, introspection is refused and the development token endpoint does not exist | `purchase-flow.js` |
+| No pod runs as root or with extra privileges | The namespace enforces the Pod Security "restricted" profile, so Kubernetes would refuse such a pod; all eleven run | `deploy/k8s/base/namespace.yaml`, the deployment itself |
+| Images on `main` are deployed only if this repository's workflow built and signed them | Each image is pushed to GHCR, signed keylessly with cosign, and verified against this workflow's identity before kind pulls it by digest; verification against another repository's identity is checked to fail | `.github/workflows/deploy.yml`, job `kind`, step "Verify signatures" |
+
+Deploying found three problems that no in-process test could: services crashed until their
+database was up, a startup probe killed them while they waited, and the first requests to a
+fresh service took longer than the 3 s attempt timeout of phase 5. All three are fixed and
+described in [ADR 0024](docs/adr/0024-kubernetes-with-kustomize-tested-in-kind.md).
+
 ### Under load (phase 5)
 
 A k6 "Black Friday" scenario: 120 browse requests/s and 30 orders/s arriving at a fixed rate,
@@ -119,10 +138,10 @@ Plaza believes happened. Each test also proves that its fault really occurred.
 | A message that cannot be processed does not block its partition and is not dropped | After 4 failed attempts it is on the dead-letter topic with the reason attached, and the next message is processed | `ConsumerTests.Message_that_always_fails...` |
 | A trace survives the hop through the outbox and Kafka | The handler's span has the trace id and parent span id of the request that enqueued the message | `ConsumerTests.Handler_runs_in_the_trace...` |
 
-Test suite at the end of phase 5: **207 tests, 0 failures** (114 unit, 18 messaging, 13 inventory,
-15 payment provider, 13 evals and assistant, 34 end-to-end including 18 for the GraphQL API).
-Counted by the test runner's summary; one full run took 2 min 11 s on the development laptop,
-containers included. The load test is separate and is not part of this count.
+Test suite at the end of phase 6: **208 tests, 0 failures** (114 unit, 18 messaging, 13 inventory,
+15 payment provider, 13 evals and assistant, 35 end-to-end including 19 for the GraphQL API).
+Counted by the test runner's summary; one full run took 3 min 18 s on the development laptop,
+containers included. The load test and the deployment checks are separate.
 
 ## Architecture
 
@@ -274,6 +293,30 @@ Pending --StockReserved--> AwaitingPayment --PaymentSucceeded--> Confirmed
 The library behind the first three, [`src/Plaza.Messaging`](src/Plaza.Messaging), is a few
 hundred lines and is meant to be read.
 
+## Run it on Kubernetes
+
+Requirements: Docker, the .NET 10 SDK, [kind](https://kind.sigs.k8s.io) and kubectl.
+
+```bash
+deploy/build-images.sh local
+```
+
+```bash
+kind create cluster --config deploy/kind/cluster.yaml
+```
+
+```bash
+kind load docker-image --name plaza $(cut -d= -f2 deploy/.generated/images.local)
+```
+
+```bash
+deploy/kind/deploy.sh deploy/.generated/images.local
+```
+
+The gateway is then at http://localhost:8080/graphql. It runs as in production, so there is no
+development token endpoint: `deploy/kind/purchase-flow.js` shows how to sign a token with the
+key in the `plaza-gateway` secret.
+
 ## Run it
 
 Requirements: .NET 10 SDK and Docker.
@@ -382,6 +425,7 @@ tests/                   See "Test it"
 docs/adr/                Architecture decision records
 seed/                    Invented demo catalogue
 load/                    k6 load test and the results of every run
+deploy/                  Image build, Kustomize manifests, kind cluster and deployment checks
 evals/                   Labelled cases and the quality baseline
 ```
 
@@ -413,6 +457,8 @@ Each significant decision has a record with the alternatives that were rejected:
 | [0020](docs/adr/0020-load-test-method-and-what-it-found.md) | Load test: an open-model Black Friday scenario, and what it found |
 | [0021](docs/adr/0021-one-consumer-worker-per-partition.md) | A consumer handles partitions in parallel, each in order |
 | [0022](docs/adr/0022-timeouts-retries-and-circuit-breakers-on-internal-http-calls.md) | Internal HTTP calls get timeouts, retries of safe requests and a circuit breaker |
+| [0023](docs/adr/0023-container-images-built-by-the-sdk-signed-without-keys.md) | Container images are built by the .NET SDK, pushed to GHCR and signed without keys |
+| [0024](docs/adr/0024-kubernetes-with-kustomize-tested-in-kind.md) | Kubernetes manifests with Kustomize, deployed and exercised in kind on every change |
 
 ## Security
 
@@ -437,6 +483,14 @@ Each significant decision has a record with the alternatives that were rejected:
   that reads like instructions is withheld from it (LLM01), an answer repeating the system prompt
   is replaced (LLM07), and each conversation has a cost, turn and rate limit (LLM10). Provider
   keys come from the environment only.
+- **A network boundary.** In the Kubernetes deployment, network policies refuse every connection
+  that the design does not need: from outside only the gateway is reachable, and each internal
+  API, the database and the broker only by the services that use them.
+- **Least privilege in the cluster.** Pod Security "restricted" on the namespace, read-only root
+  file systems, no service account tokens, and one database role per service that owns only its
+  database. Secrets are generated at deploy time and never stored in the repository.
+- **Signed images.** Images published from `main` are signed with Sigstore (keyless) and verified
+  against this repository's workflow identity before they are deployed.
 - **Supply chain.** GitHub Actions are pinned by commit SHA and container images by digest;
   NuGet restores are locked and fail on known-vulnerable packages.
 
@@ -449,9 +503,14 @@ Each significant decision has a record with the alternatives that were rejected:
   system does on servers. The load test is not part of CI.
 - **Cached catalogue data can be 30 seconds old,** and the cache is per Catalog instance.
 - **Only the gateway authenticates.** The internal REST APIs, the simulated provider and the MCP
-  server trust whoever reaches them: directly, anyone can read any order, place one for any
-  customer or change stock. Only the gateway may be exposed; restricting the network is part of
-  the deployment phase.
+  server trust whoever reaches them. In the Kubernetes deployment network policies make that
+  safe; anywhere the policies are not enforced (Aspire on a laptop, a cluster whose network plugin
+  ignores them) the internal services must not be exposed.
+- **The deployment is a test environment.** One node, single PostgreSQL and Redpanda instances
+  without backups, no ingress or TLS, and a gateway signing key instead of an identity provider.
+  Signatures are verified in the pipeline, not by an admission controller in the cluster.
+- **`placeOrder` is not idempotent.** A client that retries after `SERVICE_UNAVAILABLE` may place
+  the order twice; the error message says to check the orders first.
 - **Tokens are validated, not issued.** There is no login or user store. Production needs an
   OpenID Connect provider (`Auth:Authority`); the shared-key mode is for tests and development.
   There are no roles and no persisted queries.
@@ -488,7 +547,7 @@ Each significant decision has a record with the alternatives that were rejected:
 3. **AI shopping assistant (Microsoft.Extensions.AI), hybrid search with pgvector, evals in CI, MCP server** (done)
 4. **GraphQL API for clients (Hot Chocolate) with DataLoaders, query limits and JWT** (done)
 5. **Load test with k6, bottlenecks found and fixed, resilient internal calls** (done)
-6. Signed images, Kustomize, deployment to kind in CI
+6. **Signed images in GHCR, Kustomize, deployment to kind in CI with a purchase on the deployed system** (done)
 
 ## License
 
