@@ -45,9 +45,6 @@ app.UseExceptionHandler();
 app.MapDefaultEndpoints();
 app.MapOrderEndpoints();
 
-await using (var scope = app.Services.CreateAsyncScope())
-{
-    await scope.ServiceProvider.GetRequiredService<OrdersDbContext>().Database.MigrateAsync();
-}
+await app.Services.MigrateWhenReadyAsync<OrdersDbContext>();
 
 app.Run();

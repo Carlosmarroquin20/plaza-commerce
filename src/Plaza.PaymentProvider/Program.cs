@@ -25,9 +25,6 @@ app.UseExceptionHandler();
 app.MapDefaultEndpoints();
 app.MapChargeEndpoints();
 
-await using (var scope = app.Services.CreateAsyncScope())
-{
-    await scope.ServiceProvider.GetRequiredService<ProviderDbContext>().Database.MigrateAsync();
-}
+await app.Services.MigrateWhenReadyAsync<ProviderDbContext>();
 
 app.Run();

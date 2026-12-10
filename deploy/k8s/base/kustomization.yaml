@@ -1,0 +1,47 @@
+# Plaza on Kubernetes (ADR 0024). Everything an environment shares; overlays add the rest.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: plaza
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: plaza
+    includeTemplates: true
+
+resources:
+  - namespace.yaml
+  - config.yaml
+  - postgres.yaml
+  - redpanda.yaml
+  - services/catalog.yaml
+  - services/inventory.yaml
+  - services/orders.yaml
+  - services/payments.yaml
+  - services/payment-provider.yaml
+  - services/notifications.yaml
+  - services/assistant.yaml
+  - services/mcp.yaml
+  - services/gateway.yaml
+  - network-policies.yaml
+
+# What every Plaza service gets: probes, resources, a hardened security context and the
+# shared configuration. Kept in one place so a service manifest says only what is its own.
+patches:
+  - target:
+      kind: Deployment
+      labelSelector: plaza.dev/component=service
+    path: patches/service-defaults.yaml
+
+# The images are referred to by short names here; an overlay or the deploy script says
+# where they come from (a local tag, or a registry by digest).
+images:
+  - name: plaza-catalog
+  - name: plaza-inventory
+  - name: plaza-orders
+  - name: plaza-payments
+  - name: plaza-paymentprovider
+  - name: plaza-notifications
+  - name: plaza-assistant
+  - name: plaza-mcp
+  - name: plaza-gateway

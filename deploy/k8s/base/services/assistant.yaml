@@ -1,0 +1,42 @@
+# Shopping assistant, on the scripted model unless configured otherwise.
+apiVersion: v1
+kind: Service
+metadata:
+  name: assistant
+spec:
+  selector:
+    app.kubernetes.io/name: assistant
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: assistant
+  labels:
+    app.kubernetes.io/name: assistant
+    plaza.dev/component: service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: assistant
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: assistant
+        plaza.dev/component: service
+    spec:
+      containers:
+        - name: assistant
+          image: plaza-assistant
+          env:
+            - name: ConnectionStrings__assistant
+              valueFrom:
+                secretKeyRef:
+                  name: plaza-database
+                  key: assistant
+            - name: Assistant__Provider
+              value: scripted

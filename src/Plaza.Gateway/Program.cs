@@ -46,6 +46,7 @@ builder.Services
     .AddTypeExtension<OrderItemResolvers>()
     .AddDataLoader<StockByProductIdDataLoader>()
     .AddDataLoader<ProductByIdDataLoader>()
+    .AddErrorFilter<UnavailableErrorFilter>()
     // A client chooses the shape of its query, so the server bounds how deep and how
     // expensive a query may be before running any of it (ADR 0019).
     .AddMaxExecutionDepthRule(graphql.GetValue("MaxDepth", 6), skipIntrospectionFields: true)

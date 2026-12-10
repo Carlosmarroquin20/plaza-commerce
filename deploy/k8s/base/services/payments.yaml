@@ -1,0 +1,40 @@
+# Charges through the payment provider.
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments
+spec:
+  selector:
+    app.kubernetes.io/name: payments
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments
+  labels:
+    app.kubernetes.io/name: payments
+    plaza.dev/component: service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: payments
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: payments
+        plaza.dev/component: service
+    spec:
+      containers:
+        - name: payments
+          image: plaza-payments
+          env:
+            - name: ConnectionStrings__payments
+              valueFrom:
+                secretKeyRef:
+                  name: plaza-database
+                  key: payments

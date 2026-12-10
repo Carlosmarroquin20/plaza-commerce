@@ -1,0 +1,176 @@
+name: Deploy
+
+# Builds the container images, deploys Plaza into a Kubernetes cluster created for the run
+# (kind) and buys something through the public API (ADR 0023, ADR 0024).
+#
+# On a pull request the images are built on the runner and loaded into kind; nothing is
+# published. On main they are pushed to GHCR, signed without keys through Sigstore, and the
+# cluster pulls them by digest after their signatures are verified.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  KIND_VERSION: v0.33.0
+  KUBECTL_VERSION: v1.37.0
+  COSIGN_VERSION: v3.1.4
+  K6_IMAGE: grafana/k6@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+
+jobs:
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # push to GHCR
+      id-token: write # keyless signing: the workflow's own identity signs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Restore (locked)
+        run: dotnet restore Plaza.slnx --locked-mode
+
+      - name: Build images
+        run: deploy/build-images.sh "$GITHUB_SHA" images.built
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Push and sign
+        run: |
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          : > images.published
+          while IFS='=' read -r name local; do
+            remote="ghcr.io/$owner/$name:$GITHUB_SHA"
+            docker tag "$local" "$remote"
+            docker push --quiet "$remote"
+            digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$remote")
+            # Signed by digest, never by tag: a tag can be moved to other content.
+            cosign sign --yes "$digest"
+            echo "$name=$digest" >> images.published
+            echo "| $name | \`${digest#*@}\` |" >> digests.md
+          done < images.built
+          { echo "### Published and signed"; echo; echo "| Image | Digest |"; echo "|---|---|"; cat digests.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images
+          path: images.published
+
+  kind:
+    needs: publish
+    # Runs on pull requests too, where publish is skipped.
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read # the cluster pulls the published images
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pull request: build the images here.
+      - if: github.event_name == 'pull_request'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build images
+        if: github.event_name == 'pull_request'
+        run: |
+          dotnet restore Plaza.slnx --locked-mode
+          deploy/build-images.sh local images.map
+
+      # Main: use what was published, and only if its signatures hold.
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images
+
+      - if: github.event_name == 'push'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Verify signatures
+        if: github.event_name == 'push'
+        env:
+          # This workflow file, on main: e.g. https://github.com/<owner>/<repo>/.github/workflows/deploy.yml@refs/heads/main
+          IDENTITY: https://github.com/${{ github.workflow_ref }}
+        run: |
+          while IFS='=' read -r name reference; do
+            # Signed by this workflow on main, as certified by GitHub's OIDC issuer. Anything
+            # else, including a valid signature from another repository, is refused.
+            cosign verify "$reference" \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+            echo "verified $name"
+          done < images.published
+          # The check is not a formality: the same image is refused for any other identity.
+          first=$(head -n 1 images.published | cut -d= -f2)
+          if cosign verify "$first" --certificate-identity "https://github.com/someone-else/fork/.github/workflows/deploy.yml@refs/heads/main" \
+               --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null 2>&1; then
+            echo "verification accepted the wrong identity" && exit 1
+          fi
+          cp images.published images.map
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: ${{ env.KIND_VERSION }}
+          kubectl_version: ${{ env.KUBECTL_VERSION }}
+          config: deploy/kind/cluster.yaml
+          cluster_name: plaza
+
+      - name: Load images into kind
+        if: github.event_name == 'pull_request'
+        run: kind load docker-image --name plaza $(cut -d= -f2 images.map)
+
+      - name: Deploy
+        env:
+          IMAGE_PULL_USER: ${{ github.event_name == 'push' && github.actor || '' }}
+          IMAGE_PULL_TOKEN: ${{ github.event_name == 'push' && secrets.GITHUB_TOKEN || '' }}
+        run: deploy/kind/deploy.sh images.map
+
+      - name: Check network policies
+        run: deploy/kind/network-check.sh
+
+      - name: Buy something through the public API
+        run: |
+          key=$(kubectl -n plaza get secret plaza-gateway -o jsonpath='{.data.signing-key}' | base64 -d)
+          echo "::add-mask::$key"
+          docker run --rm --network host -v "$PWD/deploy/kind:/scripts:ro" \
+            -e GATEWAY_URL=http://localhost:8080 -e SIGNING_KEY="$key" \
+            "$K6_IMAGE" run --quiet /scripts/purchase-flow.js
+
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl -n plaza get pods -o wide || true
+          kubectl -n plaza get events --sort-by=.lastTimestamp | tail -n 60 || true

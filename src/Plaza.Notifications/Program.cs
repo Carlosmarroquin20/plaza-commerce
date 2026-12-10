@@ -32,10 +32,7 @@ app.MapGet("/notifications/by-order/{orderId:guid}", async (
         .Select(n => new NotificationResponse(n.Id, n.OrderId, n.CustomerId, n.Kind, n.CreatedAt))
         .ToListAsync(cancellationToken));
 
-await using (var scope = app.Services.CreateAsyncScope())
-{
-    await scope.ServiceProvider.GetRequiredService<NotificationsDbContext>().Database.MigrateAsync();
-}
+await app.Services.MigrateWhenReadyAsync<NotificationsDbContext>();
 
 app.Run();
 
