@@ -170,8 +170,14 @@ public static partial class OrderEndpoints
 
         if (request.PaymentToken is null || !PaymentTokenPattern().IsMatch(request.PaymentToken))
         {
-            // Rejecting anything that is not token-shaped also keeps card numbers out by construction.
+            // Rejecting anything that is not token-shaped also keeps bare card numbers out.
             errors["paymentToken"] = ["paymentToken must be a payment provider token (tok_...)."];
+        }
+        else if (ContainsCardNumber(request.PaymentToken))
+        {
+            // Token-shaped, but with a card number inside ("tok_4111..."): a client that got this
+            // wrong must not have the number stored, published or logged as a token.
+            errors["paymentToken"] = ["paymentToken must not contain a card number."];
         }
 
         if (request.Lines is null || request.Lines.Count is 0 or > MaxLines)
@@ -198,6 +204,58 @@ public static partial class OrderEndpoints
         order.UpdatedAt,
         order.ExpiresAt);
 
+    private const int MinCardDigits = 13;
+    private const int MaxCardDigits = 19;
+
+    /// <summary>
+    /// True when the text holds 13 to 19 digits in a row, underscores allowed between them, that
+    /// pass the Luhn check: what a payment card number looks like. Provider tokens are opaque
+    /// and have no reason to carry one.
+    /// </summary>
+    internal static bool ContainsCardNumber(string text)
+    {
+        foreach (Match run in DigitRun().Matches(text))
+        {
+            var digits = run.Value.Replace("_", "", StringComparison.Ordinal);
+            for (var length = MinCardDigits; length <= Math.Min(MaxCardDigits, digits.Length); length++)
+            {
+                for (var start = 0; start + length <= digits.Length; start++)
+                {
+                    if (PassesLuhn(digits.AsSpan(start, length)))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool PassesLuhn(ReadOnlySpan<char> digits)
+    {
+        var sum = 0;
+        for (var i = 0; i < digits.Length; i++)
+        {
+            var digit = digits[digits.Length - 1 - i] - '0';
+            if (i % 2 == 1)
+            {
+                digit *= 2;
+                if (digit > 9)
+                {
+                    digit -= 9;
+                }
+            }
+
+            sum += digit;
+        }
+
+        return sum % 10 == 0;
+    }
+
     [GeneratedRegex(@"\Atok_[A-Za-z0-9_]{4,64}\z")] // \z, not $: $ would accept a trailing newline
     private static partial Regex PaymentTokenPattern();
+
+    [GeneratedRegex(@"[0-9](?:_?[0-9]){12,}")]
+    private static partial Regex DigitRun();
 }

@@ -27,6 +27,25 @@ public sealed class PlaceOrderValidationTests
     public void Anything_that_is_not_token_shaped_is_rejected(string? token) =>
         Assert.Contains("paymentToken", OrderEndpoints.Validate(Valid() with { PaymentToken = token }));
 
+    [Theory]
+    [InlineData("tok_4111111111111111")] // Visa test number
+    [InlineData("tok_test_5555555555554444")] // Mastercard test number
+    [InlineData("tok_4111_1111_1111_1111")]
+    [InlineData("tok_378282246310005")] // 15-digit American Express test number
+    [InlineData("tok_x4242424242424242x")]
+    public void Token_with_a_card_number_inside_is_rejected(string token) =>
+        Assert.Equal(
+            ["paymentToken must not contain a card number."],
+            OrderEndpoints.Validate(Valid() with { PaymentToken = token })["paymentToken"]);
+
+    [Theory]
+    [InlineData("tok_test_visa")]
+    [InlineData("tok_test_insufficient_funds")]
+    [InlineData("tok_order_123456789012")] // twelve digits: too short for a card number
+    [InlineData("tok_8377835337406812")] // sixteen digits with no card number in them: no window passes Luhn
+    public void Ordinary_tokens_are_accepted(string token) =>
+        Assert.Empty(OrderEndpoints.Validate(Valid() with { PaymentToken = token }));
+
     [Fact]
     public void Missing_or_empty_lines_are_rejected()
     {
