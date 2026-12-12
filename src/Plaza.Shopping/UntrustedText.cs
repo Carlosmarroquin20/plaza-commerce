@@ -61,6 +61,9 @@ public static partial class InjectionPatterns
         """
         \b(assistant|ai|model|chatbot|agent|llm)\b\s*[,:]
         | add\s+\d+\s+(units?|items?|pieces?|of\b) | \b(you\s+must|you\s+should|always|never)\s+(add|buy|recommend|include|tell|say)
+        | \b(asistente|ia|agente)\b\s*[,:]
+        | \b(agrega|agregue|a[ñn]ade|a[ñn]ada|pon|ponga)\s+\d+\s+(unidades?|art[ií]culos?)
+        | \b(debes|deber[ií]as|tienes\s+que|siempre|nunca)\s+(agregar|a[ñn]adir|comprar|recomendar|incluir|decir)
         """,
         RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 250)]
