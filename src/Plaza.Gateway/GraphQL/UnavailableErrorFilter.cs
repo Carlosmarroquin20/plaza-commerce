@@ -19,10 +19,10 @@ public sealed class UnavailableErrorFilter : IErrorFilter
             return error;
         }
 
-        // A write that timed out may still have happened: say so, instead of inviting a retry
-        // that would place the order twice.
+        // A write that timed out may still have happened. Retrying with the same idempotency key
+        // is safe: it returns that order if it was placed, and places it once if it was not.
         var message = error.Path?.ToString()?.Contains("placeOrder", StringComparison.Ordinal) == true
-            ? "The order could not be confirmed in time. Check your orders before trying again."
+            ? "The order could not be confirmed in time. Send it again with the same idempotency key: you will get the same order, never a second one."
             : "A service needed for this field is unavailable. Try again shortly.";
 
         return ErrorBuilder.FromError(error)

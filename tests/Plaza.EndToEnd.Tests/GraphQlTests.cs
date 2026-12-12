@@ -387,8 +387,8 @@ public sealed class GraphQlTests(GatewayPlazaSystem plaza) : IClassFixture<Gatew
 
         Assert.Equal(["SERVICE_UNAVAILABLE"], list.ErrorCodes);
         Assert.Equal(["SERVICE_UNAVAILABLE"], place.ErrorCodes);
-        // A write that may have happened must not invite a blind retry.
-        Assert.Contains("Check your orders", place.ErrorMessages[0], StringComparison.Ordinal);
+        // A write that may have happened is retried with its key, never as a new order.
+        Assert.Contains("same idempotency key", place.ErrorMessages[0], StringComparison.Ordinal);
         // The catalogue does not need Orders and keeps working.
         Assert.Empty((await QueryAsync("{ products(pageSize: 1) { total } }", gateway: plaza.GatewayWithOrdersDown)).ErrorCodes);
     }
