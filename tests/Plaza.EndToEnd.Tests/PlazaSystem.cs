@@ -2,11 +2,13 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Plaza.Catalog.Data;
 using Plaza.Inventory;
 using Plaza.Inventory.Data;
 using Plaza.Messaging.Kafka;
+using Plaza.Messaging.Outbox;
 using Plaza.Notifications.Data;
 using Plaza.Orders;
 using Plaza.Orders.Data;
@@ -48,6 +50,9 @@ public class PlazaSystem : IAsyncLifetime
 
     /// <summary>Faults injected between Payments and the payment provider. None by default.</summary>
     public ProviderChaos Chaos { get; } = new();
+
+    /// <summary>When true, Orders cannot reach Catalog: every call to it is refused.</summary>
+    public bool CatalogUnreachableFromOrders { get; set; }
 
     /// <summary>When true, every service publishes each message twice.</summary>
     protected virtual bool DuplicateEveryMessage => false;
@@ -95,7 +100,7 @@ public class PlazaSystem : IAsyncLifetime
         // Orders calls Catalog over HTTP: route that client to the in-memory Catalog server.
         OrdersHost = Create<OrdersDbContext>("orders", services => services
             .AddHttpClient<CatalogClient>()
-            .ConfigurePrimaryHttpMessageHandler(() => catalog.Server.CreateHandler()));
+            .ConfigurePrimaryHttpMessageHandler(() => new CatalogOutage(this, catalog.Server.CreateHandler())));
         Orders = OrdersHost.CreateClient();
     }
 
@@ -176,6 +181,14 @@ public class PlazaSystem : IAsyncLifetime
             (IMessageProducer)ActivatorUtilities.CreateInstance(provider, original.ImplementationType!)));
     }
 
+    private sealed class CatalogOutage(PlazaSystem system, HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            system.CatalogUnreachableFromOrders
+                ? throw new HttpRequestException("Injected fault: Catalog refused the connection.")
+                : base.SendAsync(request, cancellationToken);
+    }
+
     private sealed class DuplicatingProducer(IMessageProducer inner) : IMessageProducer, IDisposable
     {
         public async Task ProduceAsync(IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken)
@@ -201,7 +214,34 @@ public class PlazaSystem : IAsyncLifetime
         (await Inventory.GetFromJsonAsync<StockResponse>($"/stock/{productId}"))!;
 
     public Task<HttpResponseMessage> PostOrderAsync(string paymentToken, params PlaceOrderLine[] lines) =>
-        Orders.PostAsJsonAsync("/orders", new PlaceOrderRequest(Guid.NewGuid(), paymentToken, lines));
+        PostOrderAsync(Guid.NewGuid(), Guid.NewGuid().ToString(), paymentToken, lines);
+
+    /// <summary>Sends an order with the given idempotency key, as a client retrying it would.</summary>
+    public async Task<HttpResponseMessage> PostOrderAsync(
+        Guid customerId, string? idempotencyKey, string paymentToken, params PlaceOrderLine[] lines)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/orders")
+        {
+            Content = JsonContent.Create(new PlaceOrderRequest(customerId, paymentToken, lines)),
+        };
+        if (idempotencyKey is not null)
+        {
+            request.Headers.TryAddWithoutValidation(OrderEndpoints.IdempotencyKeyHeader, idempotencyKey);
+        }
+
+        return await Orders.SendAsync(request);
+    }
+
+    public async Task<List<OrderResponse>> ListOrdersAsync(Guid customerId) =>
+        (await Orders.GetFromJsonAsync<List<OrderResponse>>($"/orders?customerId={customerId}"))!;
+
+    /// <summary>Messages Orders has written for an order, published or not.</summary>
+    public async Task<List<OutboxMessage>> GetOrdersOutboxAsync(Guid orderId)
+    {
+        await using var scope = OrdersHost.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrdersDbContext>();
+        return await db.Set<OutboxMessage>().AsNoTracking().Where(m => m.Key == orderId.ToString()).ToListAsync();
+    }
 
     public async Task<OrderResponse> PlaceOrderAsync(string paymentToken, params PlaceOrderLine[] lines)
     {
@@ -280,7 +320,10 @@ public static class SeedProducts
     public static readonly Guid MonitorArm = Id(7);        //  49.00
     public static readonly Guid MechanicalKeyboard = Id(8);
     public static readonly Guid SlimKeyboard = Id(9);
+    public static readonly Guid Webcam = Id(12);           //  59.00
     public static readonly Guid DeskLamp = Id(15);         //  32.00
+    public static readonly Guid DockingStation = Id(16);   // 119.00
+    public static readonly Guid LaptopStand = Id(17);      //  29.00
 
     private static Guid Id(int n) => Guid.Parse($"a0000000-0000-4000-8000-{n:D12}");
 }

@@ -17,7 +17,7 @@ namespace Plaza.Orders.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -136,10 +136,21 @@ namespace Plaza.Orders.Data.Migrations
                         .HasColumnType("character varying(128)")
                         .HasColumnName("failure_reason");
 
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("idempotency_key");
+
                     b.Property<string>("PaymentToken")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
                         .HasColumnName("payment_token");
+
+                    b.Property<string>("RequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("request_hash")
+                        .IsFixedLength();
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -170,6 +181,10 @@ namespace Plaza.Orders.Data.Migrations
                     b.HasIndex("ExpiresAt")
                         .HasDatabaseName("ix_orders_expires_at")
                         .HasFilter("status IN ('Pending', 'AwaitingPayment')");
+
+                    b.HasIndex("CustomerId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("ix_orders_customer_id_idempotency_key");
 
                     b.ToTable("orders", null, t =>
                         {
