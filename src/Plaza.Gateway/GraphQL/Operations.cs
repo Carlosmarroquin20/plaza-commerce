@@ -103,7 +103,8 @@ public sealed class Mutation
                 null, null, false, $"A conversation id and a message of 1 to {Limits.MaxMessageLength} characters are required.");
         }
 
-        var (turn, error) = await assistant.SendAsync(OwnedConversation(user.CustomerId(), conversationId), text, cancellationToken);
+        var customer = user.CustomerId();
+        var (turn, error) = await assistant.SendAsync(customer, OwnedConversation(customer, conversationId), text, cancellationToken);
         if (turn is null)
         {
             return new AskAssistantPayload(null, null, false, error);

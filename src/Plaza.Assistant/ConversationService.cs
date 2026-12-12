@@ -16,6 +16,7 @@ public static class BlockReasons
     public const string PromptInjection = "prompt_injection_suspected";
     public const string SystemPromptLeak = "system_prompt_leak";
     public const string BudgetExhausted = "conversation_budget_exhausted";
+    public const string RateLimited = "rate_limited";
 }
 
 /// <summary>Runs one turn of a conversation: guard the input, let the model work, guard the output, account for the cost.</summary>

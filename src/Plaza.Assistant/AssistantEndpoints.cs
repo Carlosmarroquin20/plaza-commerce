@@ -1,4 +1,7 @@
+using System.Globalization;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Plaza.Assistant.Data;
@@ -14,7 +17,45 @@ public sealed record ConversationResponse(
 
 public static class AssistantEndpoints
 {
-    public const string RateLimitPolicy = "per-client";
+    public const string RateLimitPolicy = "per-customer";
+
+    /// <summary>Set by the gateway to the customer who sent the message (ADR 0025).</summary>
+    public const string CustomerHeader = "X-Plaza-Customer";
+
+    /// <summary>
+    /// Who a message counts against. Behind the gateway every request comes from the gateway's
+    /// address, so counting by address would put all customers in one shared allowance and let
+    /// one of them use it up for everybody. The gateway says who the customer is; a caller that
+    /// does not is counted by its address.
+    /// </summary>
+    public static string RateLimitPartition(HttpContext context) =>
+        Guid.TryParse(context.Request.Headers[CustomerHeader], out var customer) && customer != Guid.Empty
+            ? $"customer:{customer:N}"
+            : $"address:{context.Connection.RemoteIpAddress}";
+
+    /// <summary>The answer when a customer sends more messages than the limit allows.</summary>
+    public static ValueTask RejectAsync(OnRejectedContext rejected, CancellationToken cancellationToken)
+    {
+        if (rejected.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+        {
+            rejected.HttpContext.Response.Headers.RetryAfter =
+                ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+        }
+
+        return new ValueTask(Problem(
+            "Too many messages", "Wait a minute before sending another message.", BlockReasons.RateLimited)
+            .ExecuteAsync(rejected.HttpContext));
+    }
+
+    /// <summary>
+    /// A 429 with the reason in it: a conversation that has used up its budget and a customer
+    /// who is sending too fast need different answers, so the caller must be able to tell them apart.
+    /// </summary>
+    private static ProblemHttpResult Problem(string title, string detail, string reason) => TypedResults.Problem(
+        title: title,
+        detail: detail,
+        statusCode: StatusCodes.Status429TooManyRequests,
+        extensions: new Dictionary<string, object?> { ["reason"] = reason });
 
     public static IEndpointRouteBuilder MapAssistantEndpoints(this IEndpointRouteBuilder app)
     {
@@ -48,8 +89,7 @@ public static class AssistantEndpoints
         {
             var result = await conversations.SendAsync(id, request.Text, cancellationToken);
             return result.Blocked == BlockReasons.BudgetExhausted
-                ? TypedResults.Problem(
-                    title: "Conversation limit reached", detail: result.Reply, statusCode: StatusCodes.Status429TooManyRequests)
+                ? Problem("Conversation limit reached", result.Reply, BlockReasons.BudgetExhausted)
                 : TypedResults.Ok(result);
         }
         catch (DbUpdateException)
