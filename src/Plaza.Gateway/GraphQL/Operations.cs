@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using HotChocolate.Authorization;
 using HotChocolate.CostAnalysis.Types;
+using HotChocolate.Resolvers;
 using Plaza.Gateway.Clients;
 
 namespace Plaza.Gateway.GraphQL;
@@ -65,6 +66,10 @@ public sealed class Query
 
 public sealed class Mutation
 {
+    public const string OneMessagePerRequest = "Send one message to the assistant per request.";
+
+    private const string AssistantMessageSent = "plaza.assistantMessageSent";
+
     /// <summary>
     /// Places an order for the caller. The answer is immediate and the order starts as Pending:
     /// stock and payment are decided afterwards, so read the order again to follow it.
@@ -95,12 +100,24 @@ public sealed class Mutation
     [Authorize]
     [Cost(50)]
     public async Task<AskAssistantPayload> AskAssistantAsync(
-        Guid conversationId, string text, ClaimsPrincipal user, AssistantClient assistant, CancellationToken cancellationToken)
+        Guid conversationId,
+        string text,
+        ClaimsPrincipal user,
+        AssistantClient assistant,
+        IResolverContext context,
+        CancellationToken cancellationToken)
     {
         if (conversationId == Guid.Empty || string.IsNullOrWhiteSpace(text) || text.Length > Limits.MaxMessageLength)
         {
             return new AskAssistantPayload(
                 null, null, false, $"A conversation id and a message of 1 to {Limits.MaxMessageLength} characters are required.");
+        }
+
+        // Every message can cost money. With aliases, one request could carry twenty of them
+        // past the per-request rate limit, so a request carries one assistant message at most.
+        if (!context.ContextData.TryAdd(AssistantMessageSent, true))
+        {
+            return new AskAssistantPayload(null, null, false, OneMessagePerRequest);
         }
 
         var customer = user.CustomerId();
