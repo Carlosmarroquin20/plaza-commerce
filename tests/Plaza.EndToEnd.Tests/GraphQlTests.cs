@@ -33,6 +33,8 @@ public sealed class GatewayPlazaSystem : PlazaSystem
 
     private readonly ConcurrentQueue<string> _calls = new();
 
+    private int _loseNextOrderResponse;
+
     private WebApplicationFactory<AssistantDbContext> _assistant = null!;
 
     public HttpClient Gateway { get; private set; } = null!;
@@ -50,6 +52,9 @@ public sealed class GatewayPlazaSystem : PlazaSystem
     public IReadOnlyList<string> Calls => [.. _calls];
 
     public void ForgetCalls() => _calls.Clear();
+
+    /// <summary>The next order Orders accepts is stored, but its response never reaches the gateway.</summary>
+    public void LoseNextOrderResponse() => Interlocked.Exchange(ref _loseNextOrderResponse, 1);
 
     public string TokenFor(Guid customerId) =>
         GatewayAuth.CreateLocalToken(_signingKey, customerId, TimeSpan.FromMinutes(10), TimeProvider.System);
@@ -85,7 +90,7 @@ public sealed class GatewayPlazaSystem : PlazaSystem
         {
             Route<Gateway.Clients.CatalogClient>(services, "catalog", () => CatalogHost.Server.CreateHandler());
             Route<InventoryClient>(services, "inventory", () => InventoryHost.Server.CreateHandler());
-            Route<OrdersClient>(services, "orders", () => ordersDown ? new RefusingHandler() : OrdersHost.Server.CreateHandler());
+            Route<OrdersClient>(services, "orders", () => ordersDown ? new RefusingHandler() : new ResponseLosingHandler(this, OrdersHost.Server.CreateHandler()));
             Route<AssistantClient>(services, "assistant", () => _assistant.Server.CreateHandler());
         },
         new Dictionary<string, string>
@@ -106,6 +111,21 @@ public sealed class GatewayPlazaSystem : PlazaSystem
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             throw new HttpRequestException("Injected fault: connection refused.");
+    }
+
+    private sealed class ResponseLosingHandler(GatewayPlazaSystem system, HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await base.SendAsync(request, cancellationToken);
+            if (request.Method == HttpMethod.Post && Interlocked.Exchange(ref system._loseNextOrderResponse, 0) == 1)
+            {
+                response.Dispose();
+                throw new HttpRequestException("Injected fault: the connection dropped before the response arrived.");
+            }
+
+            return response;
+        }
     }
 
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider
@@ -391,6 +411,44 @@ public sealed class GraphQlTests(GatewayPlazaSystem plaza) : IClassFixture<Gatew
         Assert.Contains("same idempotency key", place.ErrorMessages[0], StringComparison.Ordinal);
         // The catalogue does not need Orders and keeps working.
         Assert.Empty((await QueryAsync("{ products(pageSize: 1) { total } }", gateway: plaza.GatewayWithOrdersDown)).ErrorCodes);
+    }
+
+    [Fact]
+    public async Task Order_whose_response_was_lost_is_placed_once_when_sent_again_with_its_key()
+    {
+        var customer = Guid.NewGuid();
+        await plaza.SetStockAsync(SeedProducts.MechanicalKeyboard, 10);
+        var input = OrderInput(Guid.NewGuid().ToString(), (SeedProducts.MechanicalKeyboard, 1));
+
+        // Orders stores the order, but its answer never reaches the gateway.
+        plaza.LoseNextOrderResponse();
+        var lost = await QueryAsync(PlaceOrderMutation, customer, new { input });
+        Assert.Equal(["SERVICE_UNAVAILABLE"], lost.ErrorCodes);
+
+        var retried = await QueryAsync(PlaceOrderMutation, customer, new { input });
+
+        Assert.Empty(retried.ErrorCodes);
+        var id = retried.Data.GetProperty("placeOrder").GetProperty("order").GetProperty("id").GetGuid();
+        var mine = (await QueryAsync("{ myOrders { id } }", customer)).Data.GetProperty("myOrders").EnumerateArray().ToList();
+        Assert.Equal(id, Assert.Single(mine).GetProperty("id").GetGuid());
+        Assert.Equal("Confirmed", (await plaza.WaitForFinalStatusAsync(id)).Status);
+        Assert.Single(await plaza.GetProviderChargesAsync(id), c => c.Status == "Succeeded");
+    }
+
+    [Fact]
+    public async Task Key_used_for_another_order_or_malformed_is_refused_and_stores_nothing()
+    {
+        var customer = Guid.NewGuid();
+        await plaza.SetStockAsync(SeedProducts.SlimKeyboard, 10);
+        var key = Guid.NewGuid().ToString();
+        Assert.Empty((await QueryAsync(PlaceOrderMutation, customer, new { input = OrderInput(key, (SeedProducts.SlimKeyboard, 1)) })).ErrorCodes);
+
+        var reused = await QueryAsync(PlaceOrderMutation, customer, new { input = OrderInput(key, (SeedProducts.SlimKeyboard, 3)) });
+        var malformed = await QueryAsync(PlaceOrderMutation, customer, new { input = OrderInput("not a key\r\nX-Injected: 1", (SeedProducts.SlimKeyboard, 1)) });
+
+        Assert.Contains("already used", Assert.Single(reused.Data.GetProperty("placeOrder").GetProperty("errors").EnumerateArray()).GetString(), StringComparison.Ordinal);
+        Assert.Equal(Mutation.InvalidIdempotencyKey, Assert.Single(malformed.Data.GetProperty("placeOrder").GetProperty("errors").EnumerateArray()).GetString());
+        Assert.Single((await QueryAsync("{ myOrders { id } }", customer)).Data.GetProperty("myOrders").EnumerateArray());
     }
 
     // ---- Helpers ---------------------------------------------------------------------------

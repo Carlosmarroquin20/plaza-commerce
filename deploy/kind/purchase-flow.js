@@ -92,6 +92,10 @@ export default function () {
     fail(`order refused: ${JSON.stringify(placed.placeOrder.errors)}`);
   }
 
+  // A client that never got the answer sends the order again with the same key (ADR 0026).
+  const again = query(placeOrder, { input }, token).placeOrder;
+  check(again, { 'sending the order again returns the same order': (p) => p.order !== null && p.order.id === order.id });
+
   // 3. Follow it through stock reservation and payment, over Kafka, to Confirmed.
   let status = order.status;
   const deadline = Date.now() + 60000;
