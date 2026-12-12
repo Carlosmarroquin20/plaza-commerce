@@ -32,6 +32,13 @@ public sealed class Conversation
 
     public DateTimeOffset UpdatedAt { get; set; }
 
+    /// <summary>
+    /// When the turn being answered started, or null when no turn is in progress. A turn claims
+    /// the conversation before the model is called, so only one paid call per conversation is
+    /// ever in flight (ADR 0025).
+    /// </summary>
+    public DateTimeOffset? TurnStartedAt { get; set; }
+
     /// <summary>PostgreSQL <c>xmin</c>; two requests on one conversation cannot both spend its budget.</summary>
     public uint Version { get; private set; }
 

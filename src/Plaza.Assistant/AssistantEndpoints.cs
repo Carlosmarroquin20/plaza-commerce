@@ -57,6 +57,9 @@ public static class AssistantEndpoints
         statusCode: StatusCodes.Status429TooManyRequests,
         extensions: new Dictionary<string, object?> { ["reason"] = reason });
 
+    private static ProblemHttpResult Busy() => TypedResults.Problem(
+        title: "The conversation is busy", detail: "Send one message at a time.", statusCode: StatusCodes.Status409Conflict);
+
     public static IEndpointRouteBuilder MapAssistantEndpoints(this IEndpointRouteBuilder app)
     {
         var conversations = app.MapGroup("/conversations");
@@ -88,16 +91,18 @@ public static class AssistantEndpoints
         try
         {
             var result = await conversations.SendAsync(id, request.Text, cancellationToken);
-            return result.Blocked == BlockReasons.BudgetExhausted
-                ? Problem("Conversation limit reached", result.Reply, BlockReasons.BudgetExhausted)
-                : TypedResults.Ok(result);
+            return result.Blocked switch
+            {
+                BlockReasons.BudgetExhausted => Problem("Conversation limit reached", result.Reply, BlockReasons.BudgetExhausted),
+                BlockReasons.Busy => Busy(),
+                _ => TypedResults.Ok(result),
+            };
         }
         catch (DbUpdateException)
         {
-            // Two requests for the same conversation at once: one of them has to try again,
-            // otherwise both would spend from the same budget.
-            return TypedResults.Problem(
-                title: "The conversation is busy", detail: "Send one message at a time.", statusCode: StatusCodes.Status409Conflict);
+            // Two requests for the same conversation at once, and this one lost the race to
+            // claim it. Nothing was spent; it has to try again.
+            return Busy();
         }
         catch (Exception ex) when (HttpResilience.IsUnavailable(ex, cancellationToken))
         {

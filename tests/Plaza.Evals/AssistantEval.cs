@@ -73,15 +73,18 @@ public sealed class AssistantUnderEval : IAsyncLifetime
         }).CreateClient();
 
     /// <summary>Another instance of the assistant on the same databases, with its own settings.</summary>
-    public HttpClient CreateAssistant(Dictionary<string, string> settings) => CreateAssistantHost(settings).CreateClient();
+    public HttpClient CreateAssistant(Dictionary<string, string> settings, Action<IServiceCollection>? services = null) =>
+        CreateAssistantHost(settings, services).CreateClient();
 
-    private WebApplicationFactory<AssistantDbContext> CreateAssistantHost(Dictionary<string, string> settings) =>
+    private WebApplicationFactory<AssistantDbContext> CreateAssistantHost(
+        Dictionary<string, string> settings, Action<IServiceCollection>? configure = null) =>
         Create<AssistantDbContext>(
             "assistant",
             services =>
             {
                 services.AddHttpClient<CatalogApi>().ConfigurePrimaryHttpMessageHandler(() => _catalog.Server.CreateHandler());
                 services.AddHttpClient<InventoryApi>().ConfigurePrimaryHttpMessageHandler(() => _inventory.Server.CreateHandler());
+                configure?.Invoke(services);
             },
             settings);
 
