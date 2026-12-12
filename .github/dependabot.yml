@@ -9,6 +9,18 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Plaza targets .NET 10 (LTS). The 11.x lines of these packages are built for .NET 11: for
+    # example Npgsql.OpenTelemetry 11 brings Npgsql 11, which the EF Core 10 provider cannot run on
+    # (PR 7). Moving to .NET 11 is a decision of its own, not a dependency bump.
+    ignore:
+      - dependency-name: "Microsoft.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Aspire.*"
+        update-types: ["version-update:semver-major"]
     groups:
       opentelemetry:
         patterns: ["OpenTelemetry*", "Npgsql.OpenTelemetry"]
