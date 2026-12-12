@@ -14,11 +14,15 @@ public static class HttpResilience
     /// <summary>Settings under <c>Resilience</c>; the defaults suit calls that normally take milliseconds.</summary>
     public sealed class Settings
     {
-        /// <summary>How long one attempt may take before it is abandoned.</summary>
-        public TimeSpan AttemptTimeout { get; set; } = TimeSpan.FromSeconds(3);
+        /// <summary>
+        /// How long one attempt may take before it is abandoned. Generous on purpose: the first
+        /// requests to a service that has just started pay for compilation and new connections,
+        /// and took more than 3 s in a fresh Kubernetes deployment (ADR 0022).
+        /// </summary>
+        public TimeSpan AttemptTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
         /// <summary>How long the call may take in total, retries and waits included.</summary>
-        public TimeSpan TotalTimeout { get; set; } = TimeSpan.FromSeconds(10);
+        public TimeSpan TotalTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
         /// <summary>Extra attempts after a failed one. Only for requests that are safe to repeat.</summary>
         public int Retries { get; set; } = 2;
@@ -28,7 +32,7 @@ public static class HttpResilience
         /// <summary>The share of failed calls, within the sampling window, that opens the circuit.</summary>
         public double BreakerFailureRatio { get; set; } = 0.5;
 
-        public TimeSpan BreakerSamplingDuration { get; set; } = TimeSpan.FromSeconds(10);
+        public TimeSpan BreakerSamplingDuration { get; set; } = TimeSpan.FromSeconds(30);
 
         /// <summary>Calls needed in the window before the ratio means anything.</summary>
         public int BreakerMinimumThroughput { get; set; } = 20;
@@ -39,7 +43,12 @@ public static class HttpResilience
 
     public static IHttpClientBuilder AddPlazaResilience(this IHttpClientBuilder builder, IConfiguration configuration)
     {
-        var settings = configuration.GetSection("Resilience").Get<Settings>() ?? new Settings();
+        // Defaults under Resilience, and for one client under Resilience:Clients:<client name>
+        // (for a typed client, its type name). A call that is slow by nature, such as asking the
+        // assistant, which may wait for a language model, gets its own timeouts there.
+        var settings = new Settings();
+        configuration.GetSection("Resilience").Bind(settings);
+        configuration.GetSection($"Resilience:Clients:{builder.Name}").Bind(settings);
         return builder.AddPlazaResilience(settings);
     }
 
@@ -59,7 +68,10 @@ public static class HttpResilience
             options.Retry.DisableForUnsafeHttpMethods();
 
             options.CircuitBreaker.FailureRatio = settings.BreakerFailureRatio;
-            options.CircuitBreaker.SamplingDuration = settings.BreakerSamplingDuration;
+            // The breaker must see at least two attempts' worth of time to judge anything; the
+            // library refuses a shorter window, so a longer attempt timeout widens it.
+            options.CircuitBreaker.SamplingDuration = TimeSpan.FromTicks(
+                Math.Max(settings.BreakerSamplingDuration.Ticks, settings.AttemptTimeout.Ticks * 2));
             options.CircuitBreaker.MinimumThroughput = settings.BreakerMinimumThroughput;
             options.CircuitBreaker.BreakDuration = settings.BreakerBreakDuration;
         });

@@ -68,9 +68,6 @@ app.UseRateLimiter();
 app.MapDefaultEndpoints();
 app.MapAssistantEndpoints();
 
-await using (var scope = app.Services.CreateAsyncScope())
-{
-    await scope.ServiceProvider.GetRequiredService<AssistantDbContext>().Database.MigrateAsync();
-}
+await app.Services.MigrateWhenReadyAsync<AssistantDbContext>();
 
 app.Run();

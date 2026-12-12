@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -59,6 +60,32 @@ public static class ServiceDefaultsExtensions
         {
             MaxPoolSize = configuration.GetValue("Database:MaxPoolSize", 15),
         }.ConnectionString;
+    }
+
+    /// <summary>
+    /// Applies the service's migrations, waiting for its database if it is not up yet. In a
+    /// cluster the service and the database start together; without this the service would
+    /// crash and be restarted until the database answers (ADR 0024).
+    /// </summary>
+    public static async Task MigrateWhenReadyAsync<TDbContext>(this IServiceProvider services, TimeSpan? timeout = null)
+        where TDbContext : DbContext
+    {
+        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromMinutes(5));
+        var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("Plaza.Migrations");
+        for (var attempt = 1; ; attempt++)
+        {
+            await using var scope = services.CreateAsyncScope();
+            try
+            {
+                await scope.ServiceProvider.GetRequiredService<TDbContext>().Database.MigrateAsync();
+                return;
+            }
+            catch (NpgsqlException ex) when (ex.IsTransient && DateTimeOffset.UtcNow < deadline)
+            {
+                logger.LogInformation("Database not reachable yet (attempt {Attempt}): {Reason}", attempt, ex.Message);
+                await Task.Delay(TimeSpan.FromSeconds(2));
+            }
+        }
     }
 
     public static WebApplication MapDefaultEndpoints(this WebApplication app)

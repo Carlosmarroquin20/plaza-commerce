@@ -29,10 +29,11 @@ app.UseExceptionHandler();
 app.MapDefaultEndpoints();
 app.MapStockEndpoints();
 
+await app.Services.MigrateWhenReadyAsync<InventoryDbContext>();
+
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
-    await db.Database.MigrateAsync();
     if (app.Configuration.GetValue("Seed:Enabled", false))
     {
         await InventorySeeder.SeedAsync(db);

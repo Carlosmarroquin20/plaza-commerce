@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: plaza
+  labels:
+    # Kubernetes refuses any pod here that could run as root, escalate privileges, keep
+    # Linux capabilities or skip the default seccomp profile (Pod Security "restricted").
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

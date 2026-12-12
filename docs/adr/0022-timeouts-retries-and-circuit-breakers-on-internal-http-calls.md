@@ -21,12 +21,19 @@ Every `HttpClient` gets the same pipeline, configured once in `Plaza.ServiceDefa
 
 | Layer | Setting | Why |
 |---|---|---|
-| Total timeout | 10 s | What the caller waits at most, retries included |
+| Total timeout | 30 s | What the caller waits at most, retries included |
 | Retry | 2 more attempts, exponential backoff from 200 ms with jitter | Rides out a blip |
-| Circuit breaker | Opens when half of at least 20 calls in 10 s fail; stays open 5 s | Stops calling a service that is down |
-| Attempt timeout | 3 s | A hung call is abandoned and can be retried |
+| Circuit breaker | Opens when half of at least 20 calls in 30 s fail; stays open 5 s | Stops calling a service that is down |
+| Attempt timeout | 10 s | A hung call is abandoned and can be retried |
 
-Values are under `Resilience` in configuration.
+Values are under `Resilience` in configuration, and for one client under
+`Resilience:Clients:<client name>`. The gateway's call to the assistant, which may wait for a
+language model, allows 30 s per attempt and 45 s in total.
+
+*Revised 2026-12-10.* The first values were 3 s per attempt and 10 s in total. Deploying to
+Kubernetes (ADR 0024) showed that the first request to a service that has just started takes
+longer than 3 s, and those requests failed. The breaker's window is also kept at least twice
+the attempt timeout, which the library requires.
 
 **Only safe requests are retried.** GET, HEAD, PUT and DELETE can be repeated. A POST is never
 retried by the pipeline: repeating `POST /orders` places a second order. The one POST that is
@@ -59,10 +66,8 @@ server, and an attempt that hangs is abandoned.
   front bound that; a retry storm from many callers is still possible in principle.
 - The breaker is per client and per process. Two instances of a caller each learn separately
   that a service is down.
-- The same numbers apply to every call. A call that is legitimately slow, such as the
-  assistant waiting for a language model through the gateway, is cut at 3 s per attempt; the
-  model call itself is not an `HttpClient` of ours and is not affected, but the gateway's call
-  to the assistant is. A real model needs that client's timeouts raised.
+- A call that hangs now holds its caller for up to 10 s per attempt, not 3 s: the price of not
+  failing the first requests after a deployment.
 - The load test does not measure this change on its own: it went in together with the
   catalogue cache, and nothing was failing for it to act on. Its evidence is the unit tests.
 

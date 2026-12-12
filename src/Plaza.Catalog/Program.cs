@@ -30,10 +30,11 @@ app.UseExceptionHandler();
 app.MapDefaultEndpoints();
 app.MapProductEndpoints();
 
+await app.Services.MigrateWhenReadyAsync<CatalogDbContext>();
+
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
-    await db.Database.MigrateAsync();
     if (app.Configuration.GetValue("Seed:Enabled", false))
     {
         await CatalogSeeder.SeedAsync(db);

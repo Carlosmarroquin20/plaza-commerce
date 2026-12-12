@@ -1,0 +1,70 @@
+# Applied to every Deployment labelled plaza.dev/component=service.
+- op: add
+  path: /spec/template/spec/automountServiceAccountToken
+  value: false
+- op: add
+  path: /spec/template/spec/securityContext
+  value:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+- op: add
+  path: /spec/template/spec/containers/0/securityContext
+  value:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+- op: add
+  path: /spec/template/spec/containers/0/ports
+  value:
+    - name: http
+      containerPort: 8080
+- op: add
+  path: /spec/template/spec/containers/0/envFrom
+  value:
+    - configMapRef:
+        name: plaza-services
+# A service applies its migrations before it starts serving, waiting for the database if
+# needed (up to 5 minutes, MigrateWhenReadyAsync). The startup probe allows the same.
+- op: add
+  path: /spec/template/spec/containers/0/startupProbe
+  value:
+    httpGet:
+      path: /health/live
+      port: http
+    periodSeconds: 2
+    failureThreshold: 160
+- op: add
+  path: /spec/template/spec/containers/0/livenessProbe
+  value:
+    httpGet:
+      path: /health/live
+      port: http
+    periodSeconds: 10
+- op: add
+  path: /spec/template/spec/containers/0/readinessProbe
+  value:
+    httpGet:
+      path: /health/ready
+      port: http
+    periodSeconds: 5
+- op: add
+  path: /spec/template/spec/containers/0/resources
+  value:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 384Mi
+# The root file system is read-only; .NET still wants somewhere to write temporary files.
+- op: add
+  path: /spec/template/spec/volumes
+  value:
+    - name: tmp
+      emptyDir: {}
+- op: add
+  path: /spec/template/spec/containers/0/volumeMounts
+  value:
+    - name: tmp
+      mountPath: /tmp

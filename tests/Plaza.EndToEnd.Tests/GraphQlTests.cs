@@ -40,6 +40,9 @@ public sealed class GatewayPlazaSystem : PlazaSystem
     /// <summary>The schema the gateway serves, in GraphQL SDL.</summary>
     public Task<string> PrintSchemaAsync() => Gateway.GetStringAsync("/graphql?sdl");
 
+    /// <summary>A gateway whose Orders service refuses every connection.</summary>
+    public HttpClient GatewayWithOrdersDown { get; private set; } = null!;
+
     /// <summary>The same gateway code started as it would be in production.</summary>
     public HttpClient ProductionGateway { get; private set; } = null!;
 
@@ -72,16 +75,17 @@ public sealed class GatewayPlazaSystem : PlazaSystem
 
         Gateway = CreateGateway("Development").CreateClient();
         ProductionGateway = CreateGateway("Production").CreateClient();
+        GatewayWithOrdersDown = CreateGateway("Development", ordersDown: true).CreateClient();
         await WarmUpAsync();
     }
 
-    private WebApplicationFactory<Query> CreateGateway(string environment) => Create<Query>(
+    private WebApplicationFactory<Query> CreateGateway(string environment, bool ordersDown = false) => Create<Query>(
         "gateway",
         services =>
         {
             Route<Gateway.Clients.CatalogClient>(services, "catalog", () => CatalogHost.Server.CreateHandler());
             Route<InventoryClient>(services, "inventory", () => InventoryHost.Server.CreateHandler());
-            Route<OrdersClient>(services, "orders", () => OrdersHost.Server.CreateHandler());
+            Route<OrdersClient>(services, "orders", () => ordersDown ? new RefusingHandler() : OrdersHost.Server.CreateHandler());
             Route<AssistantClient>(services, "assistant", () => _assistant.Server.CreateHandler());
         },
         new Dictionary<string, string>
@@ -97,6 +101,12 @@ public sealed class GatewayPlazaSystem : PlazaSystem
     private void Route<TClient>(IServiceCollection services, string service, Func<HttpMessageHandler> server)
         where TClient : class =>
         services.AddHttpClient<TClient>().ConfigurePrimaryHttpMessageHandler(() => new CallRecorder(service, _calls, server()));
+
+    private sealed class RefusingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new HttpRequestException("Injected fault: connection refused.");
+    }
 
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider
     {
@@ -342,6 +352,25 @@ public sealed class GraphQlTests(GatewayPlazaSystem plaza) : IClassFixture<Gatew
         Assert.True(
             actual == committed,
             "The public schema changed. If that is intended, copy schema.actual.graphql from the test output over src/Plaza.Gateway/schema.graphql and review the diff as an API change.");
+    }
+
+    [Fact]
+    public async Task Unreachable_service_is_reported_as_unavailable_and_an_unconfirmed_order_says_so()
+    {
+        var customer = Guid.NewGuid();
+
+        var list = await QueryAsync("{ myOrders { id } }", customer, gateway: plaza.GatewayWithOrdersDown);
+        var place = await QueryAsync(
+            $$"""mutation { placeOrder(input: { paymentToken: "tok_test_visa", lines: [{ productId: "{{SeedProducts.DeskLamp}}", quantity: 1 }] }) { errors } }""",
+            customer,
+            gateway: plaza.GatewayWithOrdersDown);
+
+        Assert.Equal(["SERVICE_UNAVAILABLE"], list.ErrorCodes);
+        Assert.Equal(["SERVICE_UNAVAILABLE"], place.ErrorCodes);
+        // A write that may have happened must not invite a blind retry.
+        Assert.Contains("Check your orders", place.ErrorMessages[0], StringComparison.Ordinal);
+        // The catalogue does not need Orders and keeps working.
+        Assert.Empty((await QueryAsync("{ products(pageSize: 1) { total } }", gateway: plaza.GatewayWithOrdersDown)).ErrorCodes);
     }
 
     // ---- Helpers ---------------------------------------------------------------------------

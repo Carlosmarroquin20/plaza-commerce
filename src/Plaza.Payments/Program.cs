@@ -35,9 +35,6 @@ app.UseExceptionHandler();
 app.MapDefaultEndpoints();
 app.MapPaymentEndpoints();
 
-await using (var scope = app.Services.CreateAsyncScope())
-{
-    await scope.ServiceProvider.GetRequiredService<PaymentsDbContext>().Database.MigrateAsync();
-}
+await app.Services.MigrateWhenReadyAsync<PaymentsDbContext>();
 
 app.Run();

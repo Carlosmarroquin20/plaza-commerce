@@ -40,6 +40,10 @@
     <PackageVersion Include="HotChocolate.AspNetCore.Authorization" Version="16.7.5" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
 
+    <!-- Transitive pins: versions forced on packages that others bring in. -->
+    <!-- GHSA-jhxf-6qff-p2jg (denial of service), fixed in 10.0.16; comes with the JWT handler. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+
     <!-- Local orchestration -->
     <!-- Aspire.Hosting.AppHost comes from Aspire.AppHost.Sdk (see Plaza.AppHost.csproj). -->
     <PackageVersion Include="Aspire.Hosting.PostgreSQL" Version="13.6.5" />

@@ -1,0 +1,21 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!-- Container images of the services (ADR 0023), built by the .NET SDK with
+       `dotnet publish -t:PublishContainer`: no Dockerfile to keep in step with the projects. -->
+  <PropertyGroup>
+    <!-- ASP.NET Core on Ubuntu, chiseled: no shell, no package manager, runs as a non-root user.
+         Pinned by digest. Dependabot does not read this file: the digest is updated by hand. -->
+    <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:2721816bf06e13da5a162a9e3ee759ae475697f75730e25cca647976034896e0</ContainerBaseImage>
+    <ContainerRepository>$(MSBuildProjectName.ToLowerInvariant().Replace('.', '-'))</ContainerRepository>
+    <ContainerRuntimeIdentifier>linux-x64</ContainerRuntimeIdentifier>
+    <!-- Started as `dotnet <assembly>.dll`: no native launcher, so no platform-specific package
+         and the locked restore stays the same on every machine. -->
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ContainerLabel Include="org.opencontainers.image.source" Value="https://github.com/Carlosmarroquin20/plaza-commerce" />
+    <ContainerLabel Include="org.opencontainers.image.licenses" Value="MIT" />
+  </ItemGroup>
+</Project>
