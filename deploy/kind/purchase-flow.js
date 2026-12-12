@@ -79,11 +79,10 @@ export default function () {
     'the desk is in stock': (d) => d && d.availableStock > 0,
   });
 
-  // 2. Buy it.
-  const placed = query(
-    'mutation($input: PlaceOrderInput!) { placeOrder(input: $input) { order { id status totalCents } errors } }',
-    { input: { paymentToken: 'tok_test_visa', lines: [{ productId: desk.id, quantity: 1 }] } },
-    token);
+  // 2. Buy it, with a key of our own for this order.
+  const placeOrder = 'mutation($input: PlaceOrderInput!) { placeOrder(input: $input) { order { id status totalCents } errors } }';
+  const input = { idempotencyKey: newGuid(), paymentToken: 'tok_test_visa', lines: [{ productId: desk.id, quantity: 1 }] };
+  const placed = query(placeOrder, { input }, token);
   const order = placed.placeOrder.order;
   check(placed.placeOrder, {
     'the order is accepted': (p) => p.order !== null && p.errors.length === 0,

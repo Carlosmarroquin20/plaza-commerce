@@ -168,9 +168,11 @@ export function browse() {
 
 function placeAndFollow(token, productId, quantity, maxSeconds) {
   const started = Date.now();
+  // Unique per order: virtual users share customers, so the key carries the user and iteration.
+  const idempotencyKey = `vu${__VU}-it${__ITER}-${Date.now()}`;
   const placed = graphql(
     'mutation($input: PlaceOrderInput!) { placeOrder(input: $input) { order { id status } errors } }',
-    { input: { paymentToken: 'tok_test_visa', lines: [{ productId, quantity }] } }, token, 'placeOrder');
+    { input: { idempotencyKey, paymentToken: 'tok_test_visa', lines: [{ productId, quantity }] } }, token, 'placeOrder');
 
   if (placed === null || placed.placeOrder.order === null) {
     return null;

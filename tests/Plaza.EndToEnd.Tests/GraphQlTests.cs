@@ -203,7 +203,7 @@ public sealed class GraphQlTests(GatewayPlazaSystem plaza) : IClassFixture<Gatew
             (await QueryAsync($$"""mutation { askAssistant(conversationId: "{{Guid.NewGuid()}}", text: "I need a desk") { reply } }""")).ErrorCodes);
         Assert.Equal(
             ["AUTH_NOT_AUTHENTICATED"],
-            (await QueryAsync($$"""mutation { placeOrder(input: { paymentToken: "tok_test_visa", lines: [{ productId: "{{SeedProducts.DeskLamp}}", quantity: 1 }] }) { errors } }""")).ErrorCodes);
+            (await QueryAsync($$"""mutation { placeOrder(input: { idempotencyKey: "{{Guid.NewGuid()}}", paymentToken: "tok_test_visa", lines: [{ productId: "{{SeedProducts.DeskLamp}}", quantity: 1 }] }) { errors } }""")).ErrorCodes);
     }
 
     [Fact]
@@ -222,7 +222,7 @@ public sealed class GraphQlTests(GatewayPlazaSystem plaza) : IClassFixture<Gatew
         var customer = Guid.NewGuid();
 
         var result = await QueryAsync(
-            $$"""mutation { placeOrder(input: { paymentToken: "4242424242424242", lines: [{ productId: "{{SeedProducts.DeskLamp}}", quantity: 1 }] }) { order { id } errors } }""",
+            $$"""mutation { placeOrder(input: { idempotencyKey: "{{Guid.NewGuid()}}", paymentToken: "4242424242424242", lines: [{ productId: "{{SeedProducts.DeskLamp}}", quantity: 1 }] }) { order { id } errors } }""",
             customer);
 
         var payload = result.Data.GetProperty("placeOrder");
@@ -381,7 +381,7 @@ public sealed class GraphQlTests(GatewayPlazaSystem plaza) : IClassFixture<Gatew
 
         var list = await QueryAsync("{ myOrders { id } }", customer, gateway: plaza.GatewayWithOrdersDown);
         var place = await QueryAsync(
-            $$"""mutation { placeOrder(input: { paymentToken: "tok_test_visa", lines: [{ productId: "{{SeedProducts.DeskLamp}}", quantity: 1 }] }) { errors } }""",
+            $$"""mutation { placeOrder(input: { idempotencyKey: "{{Guid.NewGuid()}}", paymentToken: "tok_test_visa", lines: [{ productId: "{{SeedProducts.DeskLamp}}", quantity: 1 }] }) { errors } }""",
             customer,
             gateway: plaza.GatewayWithOrdersDown);
 
@@ -395,20 +395,30 @@ public sealed class GraphQlTests(GatewayPlazaSystem plaza) : IClassFixture<Gatew
 
     // ---- Helpers ---------------------------------------------------------------------------
 
+    private const string PlaceOrderMutation =
+        "mutation($input: PlaceOrderInput!) { placeOrder(input: $input) { order { id status totalCents } errors } }";
+
     private sealed record GraphQlResult(JsonElement Data, IReadOnlyList<string> ErrorCodes, IReadOnlyList<string> ErrorMessages);
 
     private async Task<JsonElement> PlaceOrderAsync(Guid customer, params (Guid ProductId, int Quantity)[] lines)
     {
         var result = await QueryAsync(
-            "mutation($input: PlaceOrderInput!) { placeOrder(input: $input) { order { id status totalCents } errors } }",
+            PlaceOrderMutation,
             customer,
-            new { input = new { paymentToken = GoodToken, lines = lines.Select(l => new { productId = l.ProductId, quantity = l.Quantity }) } });
+            new { input = OrderInput(Guid.NewGuid().ToString(), lines) });
 
         Assert.Empty(result.ErrorCodes);
         var payload = result.Data.GetProperty("placeOrder");
         Assert.Empty(payload.GetProperty("errors").EnumerateArray());
         return payload.GetProperty("order");
     }
+
+    private static object OrderInput(string idempotencyKey, params (Guid ProductId, int Quantity)[] lines) => new
+    {
+        idempotencyKey,
+        paymentToken = GoodToken,
+        lines = lines.Select(l => new { productId = l.ProductId, quantity = l.Quantity }),
+    };
 
     private async Task<GraphQlResult> QueryAsync(string query, Guid? customer = null, object? variables = null, HttpClient? gateway = null)
     {

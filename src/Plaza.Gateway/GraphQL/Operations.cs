@@ -68,11 +68,15 @@ public sealed class Mutation
 {
     public const string OneMessagePerRequest = "Send one message to the assistant per request.";
 
+    public const string InvalidIdempotencyKey =
+        "An idempotency key of 1 to 64 letters, digits, '-' or '_' is required. A new UUID per order is a good choice.";
+
     private const string AssistantMessageSent = "plaza.assistantMessageSent";
 
     /// <summary>
     /// Places an order for the caller. The answer is immediate and the order starts as Pending:
-    /// stock and payment are decided afterwards, so read the order again to follow it.
+    /// stock and payment are decided afterwards, so read the order again to follow it. Sending
+    /// the same idempotency key again returns the same order instead of placing another.
     /// </summary>
     [Authorize]
     public async Task<PlaceOrderPayload> PlaceOrderAsync(
@@ -83,15 +87,26 @@ public sealed class Mutation
             return new PlaceOrderPayload(null, [$"Between 1 and {Limits.MaxOrderLines} lines are required."]);
         }
 
+        // Checked here as well as in Orders: a key that is not a valid header value must be
+        // refused as a bad key, not fail while the request to Orders is being built.
+        if (!IsValidIdempotencyKey(input.IdempotencyKey))
+        {
+            return new PlaceOrderPayload(null, [InvalidIdempotencyKey]);
+        }
+
         // The customer is who the token says, never who the request says.
         var result = await orders.PlaceAsync(
             user.CustomerId(),
+            input.IdempotencyKey,
             input.PaymentToken,
             [.. input.Lines.Select(l => new PlaceOrderLineDto(l.ProductId, l.Quantity))],
             cancellationToken);
 
         return new PlaceOrderPayload(result.Order is null ? null : Order.From(result.Order), result.Errors);
     }
+
+    private static bool IsValidIdempotencyKey(string? key) =>
+        key is { Length: > 0 and <= Limits.MaxIdempotencyKeyLength } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
     /// <summary>
     /// Sends a message to the shopping assistant. Reusing a conversation id continues that
