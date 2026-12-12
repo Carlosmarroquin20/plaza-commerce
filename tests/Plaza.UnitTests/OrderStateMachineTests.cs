@@ -8,10 +8,13 @@ public sealed class OrderStateMachineTests
     private static readonly DateTimeOffset Now = new(2026, 11, 15, 12, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Later = Now.AddMinutes(1);
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(15);
+    private static readonly string RequestHash = new('a', 64);
     private static readonly DateTimeOffset AfterDeadline = Now + Ttl;
 
     private static Order NewOrder() => Order.Place(
         Guid.NewGuid(),
+        "key-1",
+        RequestHash,
         "tok_test_ok",
         "USD",
         [
@@ -64,7 +67,7 @@ public sealed class OrderStateMachineTests
 
     [Fact]
     public void Order_without_items_is_refused() =>
-        Assert.Throws<ArgumentException>(() => Order.Place(Guid.NewGuid(), "tok_test_ok", "USD", [], Now, Ttl));
+        Assert.Throws<ArgumentException>(() => Order.Place(Guid.NewGuid(), "key-1", RequestHash, "tok_test_ok", "USD", [], Now, Ttl));
 
     [Theory]
     [InlineData(0, 100)]
@@ -73,6 +76,8 @@ public sealed class OrderStateMachineTests
     public void Order_with_invalid_item_is_refused(int quantity, long price) =>
         Assert.Throws<ArgumentException>(() => Order.Place(
             Guid.NewGuid(),
+            "key-1",
+            RequestHash,
             "tok_test_ok",
             "USD",
             [new OrderItem { ProductId = Guid.NewGuid(), ProductName = "x", UnitPriceCents = price, Quantity = quantity }],
@@ -83,6 +88,8 @@ public sealed class OrderStateMachineTests
     public void Total_overflow_fails_instead_of_wrapping() =>
         Assert.Throws<OverflowException>(() => Order.Place(
             Guid.NewGuid(),
+            "key-1",
+            RequestHash,
             "tok_test_ok",
             "USD",
             [new OrderItem { ProductId = Guid.NewGuid(), ProductName = "x", UnitPriceCents = long.MaxValue, Quantity = 2 }],
@@ -210,6 +217,8 @@ public sealed class OrderStateMachineTests
     public void Order_needs_a_positive_time_to_complete() =>
         Assert.Throws<ArgumentOutOfRangeException>(() => Order.Place(
             Guid.NewGuid(),
+            "key-1",
+            RequestHash,
             "tok_test_ok",
             "USD",
             [new OrderItem { ProductId = Guid.NewGuid(), ProductName = "x", UnitPriceCents = 1, Quantity = 1 }],

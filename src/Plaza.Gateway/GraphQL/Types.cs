@@ -79,8 +79,12 @@ public sealed record Order(
 
 public sealed record OrderLineInput(Guid ProductId, int Quantity);
 
+/// <param name="IdempotencyKey">
+/// A key you choose for this order, such as a new UUID: 1 to 64 letters, digits, '-' or '_'. If you do not
+/// know whether an order went through, send it again with the same key: you get the same order, never a second one.
+/// </param>
 /// <param name="PaymentToken">Opaque token from the payment provider (tok_...). Never card data.</param>
-public sealed record PlaceOrderInput(string PaymentToken, IReadOnlyList<OrderLineInput> Lines);
+public sealed record PlaceOrderInput(string IdempotencyKey, string PaymentToken, IReadOnlyList<OrderLineInput> Lines);
 
 /// <summary>The accepted order, or the reasons it was refused. An accepted order is still being checked out.</summary>
 public sealed record PlaceOrderPayload(Order? Order, IReadOnlyList<string> Errors);
@@ -100,6 +104,7 @@ public static class Limits
     public const int MaxOrders = 50;
     public const int MaxOrderLines = 50;
     public const int MaxMessageLength = 2000;
+    public const int MaxIdempotencyKeyLength = 64;
 }
 
 /// <summary>Stock for every product selected in a request, fetched in one call to Inventory.</summary>

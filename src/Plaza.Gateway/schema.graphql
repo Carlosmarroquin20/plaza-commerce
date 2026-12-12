@@ -37,7 +37,8 @@ type Query {
 type Mutation {
   """
   Places an order for the caller. The answer is immediate and the order starts as Pending:
-  stock and payment are decided afterwards, so read the order again to follow it.
+  stock and payment are decided afterwards, so read the order again to follow it. Sending
+  the same idempotency key again returns the same order instead of placing another.
   """
   placeOrder(input: PlaceOrderInput!): PlaceOrderPayload! @cost(weight: "10")
   """
@@ -139,6 +140,11 @@ input OrderLineInput {
 }
 
 input PlaceOrderInput {
+  """
+  A key you choose for this order, such as a new UUID: 1 to 64 letters, digits, '-' or '_'. If you do not
+  know whether an order went through, send it again with the same key: you get the same order, never a second one.
+  """
+  idempotencyKey: String!
   "Opaque token from the payment provider (tok_...). Never card data."
   paymentToken: String!
   lines: [OrderLineInput!]!

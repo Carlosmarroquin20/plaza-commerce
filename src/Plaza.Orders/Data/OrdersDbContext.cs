@@ -6,6 +6,8 @@ namespace Plaza.Orders.Data;
 
 public sealed class OrdersDbContext(DbContextOptions<OrdersDbContext> options) : DbContext(options)
 {
+    public const string IdempotencyIndex = "ix_orders_customer_id_idempotency_key";
+
     public DbSet<Order> Orders => Set<Order>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -21,6 +23,11 @@ public sealed class OrdersDbContext(DbContextOptions<OrdersDbContext> options) :
             e.Property(o => o.FailureReason).HasMaxLength(Order.MaxFailureReasonLength);
             e.Property(o => o.Version).IsRowVersion();
             e.HasIndex(o => o.CustomerId);
+            e.Property(o => o.IdempotencyKey).HasMaxLength(Order.MaxIdempotencyKeyLength);
+            e.Property(o => o.RequestHash).HasMaxLength(64).IsFixedLength();
+            // One order per key and customer: the database, not a lookup, is what makes a
+            // retry that races the original unable to place a second order (ADR 0026).
+            e.HasIndex(o => new { o.CustomerId, o.IdempotencyKey }).IsUnique().HasDatabaseName(IdempotencyIndex);
             // Serves the expiry sweep; only orders still in progress are indexed.
             e.HasIndex(o => o.ExpiresAt).HasFilter("status IN ('Pending', 'AwaitingPayment')");
             e.ToTable(t => t.HasCheckConstraint("ck_orders_total_not_negative", "total_cents >= 0"));

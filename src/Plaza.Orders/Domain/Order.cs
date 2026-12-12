@@ -57,6 +57,7 @@ public sealed class OrderItem
 public sealed class Order
 {
     public const int MaxFailureReasonLength = 128;
+    public const int MaxIdempotencyKeyLength = 64;
 
     private readonly List<OrderItem> _items = [];
 
@@ -67,6 +68,19 @@ public sealed class Order
     public Guid Id { get; private set; }
 
     public Guid CustomerId { get; private set; }
+
+    /// <summary>
+    /// The key the client sent with the order. The same customer sending the same key again
+    /// gets this order back instead of placing another (ADR 0026). Null for orders placed
+    /// before keys existed.
+    /// </summary>
+    public string? IdempotencyKey { get; private set; }
+
+    /// <summary>
+    /// SHA-256 of what was asked for (the lines and the payment token), so that a key sent
+    /// again with a different order is recognised. The token itself is not kept here.
+    /// </summary>
+    public string? RequestHash { get; private set; }
 
     public OrderStatus Status { get; private set; }
 
@@ -98,6 +112,8 @@ public sealed class Order
 
     public static Order Place(
         Guid customerId,
+        string idempotencyKey,
+        string requestHash,
         string paymentToken,
         string currency,
         IReadOnlyCollection<OrderItem> items,
@@ -105,6 +121,8 @@ public sealed class Order
         TimeSpan timeToComplete)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeToComplete, TimeSpan.Zero);
+        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(requestHash);
 
         if (items.Count == 0)
         {
@@ -120,6 +138,8 @@ public sealed class Order
         {
             Id = Guid.CreateVersion7(now),
             CustomerId = customerId,
+            IdempotencyKey = idempotencyKey,
+            RequestHash = requestHash,
             Status = OrderStatus.Pending,
             Currency = currency,
             PaymentToken = paymentToken,

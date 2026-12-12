@@ -92,9 +92,12 @@ public sealed record PlaceOrderResult(OrderDto? Order, IReadOnlyList<string> Err
 
 public sealed class OrdersClient(HttpClient http)
 {
+    /// <summary>Carries the client's key for an order; Orders answers a key it has seen with the same order (ADR 0026).</summary>
+    public const string IdempotencyKeyHeader = "Idempotency-Key";
+
     private sealed record PlaceOrderBody(Guid CustomerId, string PaymentToken, IReadOnlyList<PlaceOrderLineDto> Lines);
 
-    private sealed record ValidationProblemDto(Dictionary<string, string[]>? Errors, string? Title);
+    private sealed record ValidationProblemDto(Dictionary<string, string[]>? Errors, string? Title, string? Detail);
 
     public async Task<OrderDto?> GetAsync(Guid id, CancellationToken cancellationToken)
     {
@@ -113,15 +116,27 @@ public sealed class OrdersClient(HttpClient http)
             string.Create(CultureInfo.InvariantCulture, $"/orders?customerId={customerId:D}&limit={limit}"), cancellationToken) ?? [];
 
     public async Task<PlaceOrderResult> PlaceAsync(
-        Guid customerId, string paymentToken, IReadOnlyList<PlaceOrderLineDto> lines, CancellationToken cancellationToken)
+        Guid customerId,
+        string idempotencyKey,
+        string paymentToken,
+        IReadOnlyList<PlaceOrderLineDto> lines,
+        CancellationToken cancellationToken)
     {
-        using var response = await http.PostAsJsonAsync("/orders", new PlaceOrderBody(customerId, paymentToken, lines), cancellationToken);
-        if (response.StatusCode == HttpStatusCode.BadRequest)
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/orders")
         {
-            // Orders explains what is wrong with the request; that is for the customer to read.
+            Content = JsonContent.Create(new PlaceOrderBody(customerId, paymentToken, lines)),
+        };
+        request.Headers.Add(IdempotencyKeyHeader, idempotencyKey);
+
+        using var response = await http.SendAsync(request, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
+        {
+            // Orders explains what is wrong with the request (or that its key was already used
+            // for another order); that is for the customer to read.
             var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDto>(cancellationToken);
             var errors = problem?.Errors?.SelectMany(e => e.Value).ToList() ?? [];
-            return new PlaceOrderResult(null, errors.Count > 0 ? errors : [problem?.Title ?? "The order was refused."]);
+            return new PlaceOrderResult(
+                null, errors.Count > 0 ? errors : [problem?.Detail ?? problem?.Title ?? "The order was refused."]);
         }
 
         response.EnsureSuccessStatusCode();

@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Json;
+using Plaza.Contracts;
 using Plaza.Orders;
 using Plaza.PaymentProvider;
 using Plaza.Testing;
@@ -123,12 +125,117 @@ public sealed class CheckoutFlowTests(PlazaSystem plaza) : IClassFixture<PlazaSy
     }
 
     [Fact]
+    public async Task Same_key_sent_ten_times_at_once_places_one_order_with_one_message()
+    {
+        var customer = Guid.NewGuid();
+        var key = Guid.NewGuid().ToString();
+        await plaza.SetStockAsync(SeedProducts.LaptopStand, 10);
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ =>
+            plaza.PostOrderAsync(customer, key, GoodToken, new PlaceOrderLine(SeedProducts.LaptopStand, 1))));
+
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.Accepted, r.StatusCode));
+        var ids = await Task.WhenAll(responses.Select(async r => (await ReadOrderAsync(r)).Id));
+        var id = Assert.Single(ids.Distinct());
+        // One request placed the order; the other nine were answered with it.
+        Assert.Equal(9, responses.Count(r => r.Headers.Contains(OrderEndpoints.ReplayedHeader)));
+        Assert.Single(await plaza.ListOrdersAsync(customer));
+        Assert.Single(await plaza.GetOrdersOutboxAsync(id), m => m.Type == OrderPlaced.MessageType);
+
+        Assert.Equal("Confirmed", (await plaza.WaitForFinalStatusAsync(id)).Status);
+        Assert.Single(await plaza.GetPaymentsAsync(id));
+        await Eventually.UntilAsync(
+            async () => (await plaza.GetStockAsync(SeedProducts.LaptopStand)) is { Available: 9, Reserved: 0 },
+            "one unit to be sold");
+    }
+
+    [Fact]
+    public async Task Retry_with_the_same_key_gets_the_order_even_while_Catalog_is_down()
+    {
+        var customer = Guid.NewGuid();
+        var key = Guid.NewGuid().ToString();
+        var line = new PlaceOrderLine(SeedProducts.Webcam, 1);
+        await plaza.SetStockAsync(SeedProducts.Webcam, 10);
+        var first = await plaza.PostOrderAsync(customer, key, GoodToken, line);
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        var placed = await ReadOrderAsync(first);
+
+        plaza.CatalogUnreachableFromOrders = true;
+        try
+        {
+            var retry = await plaza.PostOrderAsync(customer, key, GoodToken, line);
+            Assert.Equal(HttpStatusCode.Accepted, retry.StatusCode);
+            Assert.Equal(placed.Id, (await ReadOrderAsync(retry)).Id);
+            Assert.True(retry.Headers.Contains(OrderEndpoints.ReplayedHeader));
+
+            // A new order does need Catalog: the outage is real.
+            var other = await plaza.PostOrderAsync(customer, Guid.NewGuid().ToString(), GoodToken, line);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, other.StatusCode);
+        }
+        finally
+        {
+            plaza.CatalogUnreachableFromOrders = false;
+        }
+
+        Assert.Single(await plaza.ListOrdersAsync(customer));
+    }
+
+    [Theory]
+    [InlineData(GoodToken, 2)]
+    [InlineData("tok_test_insufficient_funds", 1)]
+    public async Task Key_sent_again_with_a_different_order_is_refused_and_stores_nothing(string token, int quantity)
+    {
+        var customer = Guid.NewGuid();
+        var key = Guid.NewGuid().ToString();
+        await plaza.SetStockAsync(SeedProducts.DockingStation, 10);
+        var first = await plaza.PostOrderAsync(customer, key, GoodToken, new PlaceOrderLine(SeedProducts.DockingStation, 1));
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+
+        var reused = await plaza.PostOrderAsync(customer, key, token, new PlaceOrderLine(SeedProducts.DockingStation, quantity));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, reused.StatusCode);
+        Assert.Single(await plaza.ListOrdersAsync(customer));
+    }
+
+    [Fact]
+    public async Task Same_key_from_two_customers_places_two_orders()
+    {
+        var key = Guid.NewGuid().ToString();
+        var line = new PlaceOrderLine(SeedProducts.DockingStation, 1);
+        await plaza.SetStockAsync(SeedProducts.DockingStation, 10);
+
+        var first = await plaza.PostOrderAsync(Guid.NewGuid(), key, GoodToken, line);
+        var second = await plaza.PostOrderAsync(Guid.NewGuid(), key, GoodToken, line);
+
+        Assert.Equal((HttpStatusCode.Accepted, HttpStatusCode.Accepted), (first.StatusCode, second.StatusCode));
+        Assert.NotEqual(
+            (await ReadOrderAsync(first)).Id,
+            (await ReadOrderAsync(second)).Id);
+        Assert.False(second.Headers.Contains(OrderEndpoints.ReplayedHeader));
+    }
+
+    [Fact]
+    public async Task Order_without_an_idempotency_key_is_refused_before_anything_is_stored()
+    {
+        var customer = Guid.NewGuid();
+
+        var response = await plaza.PostOrderAsync(customer, null, GoodToken, new PlaceOrderLine(SeedProducts.MonitorArm, 1));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("idempotencyKey", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        Assert.Empty(await plaza.ListOrdersAsync(customer));
+    }
+
+    [Fact]
     public async Task Unknown_order_is_not_found()
     {
         var response = await plaza.Orders.GetAsync($"/orders/{Guid.NewGuid()}", TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
+
+    private static async Task<OrderResponse> ReadOrderAsync(HttpResponseMessage response) =>
+        (await response.Content.ReadFromJsonAsync<OrderResponse>(TestContext.Current.CancellationToken))!;
 
     private static object Shape(Inventory.StockResponse stock) => new { stock.Available, stock.Reserved };
 }
