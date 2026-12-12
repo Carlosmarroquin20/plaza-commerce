@@ -87,7 +87,8 @@ Three problems that no test running services in one process could show:
 - The signing key of the gateway is a shared secret. A real environment sets `Auth__Authority`
   to an identity provider instead (ADR 0018).
 - `placeOrder` is not idempotent. A client that retries after `SERVICE_UNAVAILABLE` may place
-  the order twice; an idempotency key on orders would close that.
+  the order twice; an idempotency key on orders would close that. (Closed by ADR 0026: `placeOrder` takes a
+  client idempotency key, and a retry with the same key returns the same order.)
 
 ## Alternatives considered
 

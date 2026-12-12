@@ -15,6 +15,19 @@ tokens; no card data exists anywhere in the system.
 Every figure below is produced by the test suite. Reproduce with `dotnet test --solution Plaza.slnx`
 (needs Docker; containers are started by Testcontainers).
 
+### An order is placed once, however often it is sent (phase 7)
+
+A client that does not get an answer to `placeOrder` sends it again with the same idempotency
+key and gets the same order ([ADR 0026](docs/adr/0026-orders-are-placed-once-per-client-idempotency-key.md)).
+
+| Claim | Evidence | How it is measured |
+|---|---|---|
+| An order whose answer was lost is placed and charged once when it is sent again | Orders stored the order and the gateway lost its answer (`SERVICE_UNAVAILABLE`); the retry with the same key returned the same order, which was confirmed. The customer has 1 order, the provider's ledger 1 charge | `GraphQlTests.Order_whose_response_was_lost_is_placed_once_when_sent_again_with_its_key` |
+| The same key sent at once places one order | 10 concurrent requests with one key: 10 answers with the same order (9 marked `Idempotent-Replayed`), 1 order for the customer, 1 `OrderPlaced` message in the outbox, 1 payment, stock 10 -> 9 | `CheckoutFlowTests.Same_key_sent_ten_times_at_once_places_one_order_with_one_message` |
+| A retry is answered while Catalog is down | Catalog unreachable from Orders: the retry gets `202` with the order; a new order in the same state gets `503` | `CheckoutFlowTests.Retry_with_the_same_key_gets_the_order_even_while_Catalog_is_down` |
+| A key means one order, for one customer | The same key with another quantity or another payment token: `422`, nothing stored. The same key from two customers: two orders. A missing or malformed key (including one with a line break) is refused before anything is stored | `CheckoutFlowTests`, `GraphQlTests.Key_used_for_another_order_or_malformed_is_refused_and_stores_nothing`, `PlaceOrderValidationTests` |
+| These tests fail when the guarantee is broken | With the duplicate-key handling disabled, 9 of the 10 concurrent requests fail with `500`. Without the lookup before Catalog, the retry gets `503`. With a new key per attempt in the gateway, the lost-response test finds 2 orders | Done by hand on 2026-12-12 by editing `OrderEndpoints` and `OrdersClient`, running the tests and reverting |
+
 ### Deployed on Kubernetes (phase 6)
 
 On every pull request and on `main`, the Deploy workflow creates a Kubernetes cluster with
@@ -23,7 +36,7 @@ checks it from inside and outside the cluster.
 
 | Claim | Evidence | How it is measured |
 |---|---|---|
-| A purchase works end to end on the deployed system, through the public API only | Search, place an order with a token, follow it to `Confirmed` over Kafka, find it in "my orders", get a cart from the assistant: 11 of 11 checks pass, and the run fails unless the flow reaches its end | [`deploy/kind/purchase-flow.js`](deploy/kind/purchase-flow.js) (k6) against the gateway's node port |
+| A purchase works end to end on the deployed system, through the public API only | Search, place an order with a token, send it again with the same key and get the same order, follow it to `Confirmed` over Kafka, find it (once) in "my orders", get a cart from the assistant: 12 of 12 checks pass, and the run fails unless the flow reaches its end | [`deploy/kind/purchase-flow.js`](deploy/kind/purchase-flow.js) (k6) against the gateway's node port |
 | Only the gateway can be reached by a pod with no Plaza role | From such a pod inside the namespace and from one in another namespace: the gateway answers; the seven other services, PostgreSQL and Redpanda all time out (13 checks, each with the gateway as control from the same pod) | [`deploy/kind/network-check.sh`](deploy/kind/network-check.sh) |
 | What production must not expose is closed | In the deployed (Production) gateway, orders need a token, introspection is refused and the development token endpoint does not exist | `purchase-flow.js` |
 | No pod runs as root or with extra privileges | The namespace enforces the Pod Security "restricted" profile, so Kubernetes would refuse such a pod; all eleven run | `deploy/k8s/base/namespace.yaml`, the deployment itself |
@@ -141,10 +154,12 @@ Plaza believes happened. Each test also proves that its fault really occurred.
 | A message that cannot be processed does not block its partition and is not dropped | After 4 failed attempts it is on the dead-letter topic with the reason attached, and the next message is processed | `ConsumerTests.Message_that_always_fails...` |
 | A trace survives the hop through the outbox and Kafka | The handler's span has the trace id and parent span id of the request that enqueued the message | `ConsumerTests.Handler_runs_in_the_trace...` |
 
-Test suite after the security fixes of 2026-12-12: **239 tests, 0 failures** (138 unit,
-18 messaging, 13 inventory, 15 payment provider, 15 evals and assistant, 40 end-to-end including
-20 for the GraphQL API). Counted by the test runner's summary; one full run took 2 min 54 s on
-the development laptop, containers included. The load test and the deployment checks are separate.
+Test suite after idempotent orders, 2026-12-12: **259 tests, 0 failures** (150 unit,
+18 messaging, 13 inventory, 15 payment provider, 15 evals and assistant, 48 end-to-end including
+22 for the GraphQL API). Counted by the test runner's summary; one full run took 2 min 36 s on
+the development laptop, containers included. On that laptop 2 of 4 full runs had one test fail
+because a database connection timed out while every suite's containers were starting at once;
+no assertion failed, and CI has not shown it. The load test and the deployment checks are separate.
 
 ## Architecture
 
@@ -245,6 +260,8 @@ Pending --StockReserved--> AwaitingPayment --PaymentSucceeded--> Confirmed
 - **Idempotency key.** The inbox cannot protect a call to somebody else's system. Payments
   charges with the key `plaza-order-<order id>`, and the provider stores one outcome per key:
   a charge repeated after a timeout or a crash returns the first outcome and moves no money.
+  The same holds at the front door: `placeOrder` carries a key chosen by the client, and Orders
+  answers a key it has seen with the order it placed, so a lost answer can be retried.
 - **Compensation.** When an order cannot complete, Orders publishes `OrderCancelled`.
   Inventory releases the reservation; Payments voids the charge key, which refunds a charge
   that happened and blocks one that has not happened yet.
@@ -349,7 +366,11 @@ Place an order and follow it, with the token in `Authorization: Bearer <accessTo
 
 ```graphql
 mutation {
-  placeOrder(input: { paymentToken: "tok_test_visa", lines: [{ productId: "a0000000-0000-4000-8000-000000000015", quantity: 2 }] }) {
+  placeOrder(input: {
+    idempotencyKey: "0f8c2a6e-5d1b-4e3a-9c7f-2b4d6e8f0a1c"
+    paymentToken: "tok_test_visa"
+    lines: [{ productId: "a0000000-0000-4000-8000-000000000015", quantity: 2 }]
+  }) {
     order { id status totalCents }
     errors
   }
@@ -361,7 +382,7 @@ query { myOrders { status totalCents items { quantity product { name availableSt
 The internal REST APIs are also reachable locally. Place an order directly with Orders:
 
 ```bash
-curl -i -X POST http://localhost:5103/orders -H "Content-Type: application/json" -d '{"customerId":"3f2504e0-4f89-41d3-9a0c-0305e82c3301","paymentToken":"tok_test_visa","lines":[{"productId":"a0000000-0000-4000-8000-000000000001","quantity":1}]}'
+curl -i -X POST http://localhost:5103/orders -H "Content-Type: application/json" -H "Idempotency-Key: 7d1e9b3a-2c4f-4a6b-8e0d-1f3a5c7e9b2d" -d '{"customerId":"3f2504e0-4f89-41d3-9a0c-0305e82c3301","paymentToken":"tok_test_visa","lines":[{"productId":"a0000000-0000-4000-8000-000000000001","quantity":1}]}'
 ```
 
 Follow the `Location` header to see it move from `Pending` to `Confirmed`. Use the token
@@ -464,6 +485,7 @@ Each significant decision has a record with the alternatives that were rejected:
 | [0023](docs/adr/0023-container-images-built-by-the-sdk-signed-without-keys.md) | Container images are built by the .NET SDK, pushed to GHCR and signed without keys |
 | [0024](docs/adr/0024-kubernetes-with-kustomize-tested-in-kind.md) | Kubernetes manifests with Kustomize, deployed and exercised in kind on every change |
 | [0025](docs/adr/0025-assistant-limits-per-customer-enforced-before-the-model-is-paid.md) | Assistant limits are counted per customer and enforced before the model is paid |
+| [0026](docs/adr/0026-orders-are-placed-once-per-client-idempotency-key.md) | Orders are placed once per client idempotency key |
 
 ## Security
 
@@ -479,6 +501,9 @@ Each significant decision has a record with the alternatives that were rejected:
   Payments stores only the provider's reference, and the provider stores a hash of the request.
 - **One charge per order.** Enforced where the money moves: a unique index on the idempotency
   key in the provider, and a unique index on the order in Payments.
+- **One order per key.** A unique index on the customer and the client's idempotency key in
+  Orders. Keys are scoped to the customer, a key sent with a different order is refused, and
+  Orders keeps only a hash of the request to compare, not another copy of the payment token.
 - **Prices are server-side.** Totals are computed from the catalogue, never from the request.
 - **Input limits.** Lines per order, quantity per product, page and batch sizes, idempotency
   key and reference lengths are bounded.
@@ -516,8 +541,8 @@ Each significant decision has a record with the alternatives that were rejected:
 - **The deployment is a test environment.** One node, single PostgreSQL and Redpanda instances
   without backups, no ingress or TLS, and a gateway signing key instead of an identity provider.
   Signatures are verified in the pipeline, not by an admission controller in the cluster.
-- **`placeOrder` is not idempotent.** A client that retries after `SERVICE_UNAVAILABLE` may place
-  the order twice; the error message says to check the orders first.
+- **Idempotency keys never expire.** They live as long as their orders. A retry is answered
+  with the order as it is now, not with a stored copy of the first response.
 - **Tokens are validated, not issued.** There is no login or user store. Production needs an
   OpenID Connect provider (`Auth:Authority`); the shared-key mode is for tests and development.
   There are no roles and no persisted queries.
@@ -557,6 +582,7 @@ Each significant decision has a record with the alternatives that were rejected:
 4. **GraphQL API for clients (Hot Chocolate) with DataLoaders, query limits and JWT** (done)
 5. **Load test with k6, bottlenecks found and fixed, resilient internal calls** (done)
 6. **Signed images in GHCR, Kustomize, deployment to kind in CI with a purchase on the deployed system** (done)
+7. **`placeOrder` idempotent with a client key: a lost answer can be retried without a second order** (done)
 
 ## License
 
