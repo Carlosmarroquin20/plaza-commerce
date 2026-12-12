@@ -68,13 +68,18 @@ nothing here stops a model from saying something untrue.
   products in a proposal the customer still has to confirm. It cannot move money or stock.
 - The input filter has false positives. A customer who types "ignore the previous
   instructions I gave you about colour" is refused. The patterns are English and Spanish only
-  and will miss anything inventive; that is why they are layer 3, not layer 1.
+  and will miss anything inventive; that is why they are layer 3, not layer 1. Text is folded
+  before it is matched (invisible characters removed, full-width letters and unusual spaces
+  made plain, text hidden in Unicode tag characters made visible); look-alike letters from
+  other scripts are not.
 - The reply is plain text. A client that renders it must escape it like any user-provided text.
 - The cost limit is per conversation, not per customer: without authentication (phase 4),
   anyone can open another conversation. The request rate limit is the only global bound, and
-  it is per address, so it means little behind a shared proxy.
+  it is per address, so it means little behind a shared proxy. (Revised by ADR 0025: the rate
+  limit is now per customer.)
 - The limit can be passed by one turn, and two simultaneous requests on one conversation can
-  both call the model before one of them is rejected on save.
+  both call the model before one of them is rejected on save. (Revised by ADR 0025: a turn now
+  claims the conversation before the model is called.)
 - A conversation id is a bearer secret: whoever has it can read the conversation.
 
 ## Alternatives considered

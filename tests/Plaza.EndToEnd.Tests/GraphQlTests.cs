@@ -300,6 +300,26 @@ public sealed class GraphQlTests(GatewayPlazaSystem plaza) : IClassFixture<Gatew
     }
 
     [Fact]
+    public async Task A_request_carries_one_assistant_message_at_most()
+    {
+        var conversation = Guid.NewGuid();
+        var ask = $$"""
+            mutation {
+              first: askAssistant(conversationId: "{{conversation}}", text: "I need a desk lamp") { reply error }
+              second: askAssistant(conversationId: "{{Guid.NewGuid()}}", text: "I need a chair") { reply error }
+            }
+            """;
+
+        plaza.ForgetCalls();
+        var result = await QueryAsync(ask, Guid.NewGuid());
+
+        Assert.Empty(result.ErrorCodes);
+        Assert.Equal(JsonValueKind.Null, result.Data.GetProperty("first").GetProperty("error").ValueKind);
+        Assert.Equal(Mutation.OneMessagePerRequest, result.Data.GetProperty("second").GetProperty("error").GetString());
+        Assert.Single(plaza.Calls, call => call.StartsWith("assistant ", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Production_does_not_answer_introspection_or_serve_the_ide()
     {
         var introspection = await QueryAsync("{ __schema { types { name } } }", gateway: plaza.ProductionGateway);

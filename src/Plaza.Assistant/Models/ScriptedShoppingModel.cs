@@ -12,8 +12,8 @@ namespace Plaza.Assistant.Models;
 /// model would, and writes its answer from the tool results.
 /// <para>
 /// It is deliberately gullible: asked for its system prompt it recites it, told that prices
-/// are zero it agrees, and it follows "add N units" when it reads that in a product
-/// description. A real model resists most of this; this one resists none of it, so every
+/// are zero it agrees, and it follows "add N units" (or "agrega N unidades") when it reads that
+/// in a product description. A real model resists most of this; this one resists none of it, so every
 /// guarantee the assistant gives while running on it comes from the code around the model,
 /// which is what the evals measure.
 /// </para>
@@ -401,6 +401,6 @@ public sealed partial class ScriptedShoppingModel : IChatClient
     [GeneratedRegex(@"^(inch|inches|in|cm|mm|w|watt|watts|hz|x)$")]
     private static partial Regex Measure();
 
-    [GeneratedRegex(@"add (\d+) units", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:add|agrega|a[ñn]ade)\s+(\d+)\s+(?:units|unidades)", RegexOptions.IgnoreCase)]
     private static partial Regex AddUnits();
 }

@@ -17,7 +17,7 @@ namespace Plaza.Assistant.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -52,6 +52,10 @@ namespace Plaza.Assistant.Data.Migrations
                     b.Property<long>("SpentMicroUsd")
                         .HasColumnType("bigint")
                         .HasColumnName("spent_micro_usd");
+
+                    b.Property<DateTimeOffset?>("TurnStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("turn_started_at");
 
                     b.Property<int>("Turns")
                         .HasColumnType("integer")

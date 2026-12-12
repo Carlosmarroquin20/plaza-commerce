@@ -48,12 +48,13 @@ builder.Services.AddSingleton(services =>
     ChatClientFactory.Create(services.GetRequiredService<IOptions<AssistantOptions>>().Value, services));
 builder.Services.AddScoped<ConversationService>();
 
-// Every message can cost money, so the number a single client may send is bounded.
+// Every message can cost money, so the number a single customer may send is bounded.
 builder.Services.AddRateLimiter(limiter =>
 {
     limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    limiter.OnRejected = AssistantEndpoints.RejectAsync;
     limiter.AddPolicy(AssistantEndpoints.RateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        AssistantEndpoints.RateLimitPartition(context),
         _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = context.RequestServices.GetRequiredService<IOptions<AssistantOptions>>().Value.RequestsPerMinute,

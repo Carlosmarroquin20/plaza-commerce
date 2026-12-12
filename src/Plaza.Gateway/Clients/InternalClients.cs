@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Text.Json;
 
 namespace Plaza.Gateway.Clients;
 
@@ -136,19 +137,55 @@ public sealed record AssistantTurnDto(string Reply, CartDto? Cart, string? Block
 
 public sealed class AssistantClient(HttpClient http)
 {
+    /// <summary>Read by the assistant to limit how many messages each customer sends (ADR 0025).</summary>
+    public const string CustomerHeader = "X-Plaza-Customer";
+
+    public const string ConversationExhausted = "This conversation has reached its limit. Start a new one.";
+
+    public const string TooManyMessages = "Too many messages. Wait a minute and try again.";
+
     private sealed record Body(string Text);
 
+    private sealed record ProblemReason(string? Reason);
+
     /// <summary>Returns null when the conversation has reached its limit or the assistant refuses the request.</summary>
-    public async Task<(AssistantTurnDto? Turn, string? Error)> SendAsync(Guid conversationId, string text, CancellationToken cancellationToken)
+    public async Task<(AssistantTurnDto? Turn, string? Error)> SendAsync(
+        Guid customerId, Guid conversationId, string text, CancellationToken cancellationToken)
     {
-        using var response = await http.PostAsJsonAsync($"/conversations/{conversationId:D}/messages", new Body(text), cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/conversations/{conversationId:D}/messages")
+        {
+            Content = JsonContent.Create(new Body(text)),
+        };
+        request.Headers.Add(CustomerHeader, customerId.ToString("D"));
+
+        using var response = await http.SendAsync(request, cancellationToken);
         return response.StatusCode switch
         {
             HttpStatusCode.OK => (await response.Content.ReadFromJsonAsync<AssistantTurnDto>(cancellationToken), null),
-            HttpStatusCode.TooManyRequests => (null, "This conversation has reached its limit. Start a new one."),
+            HttpStatusCode.TooManyRequests => (null, await IsConversationExhaustedAsync(response, cancellationToken)
+                ? ConversationExhausted
+                : TooManyMessages),
             HttpStatusCode.BadRequest => (null, "The message is empty or too long."),
             HttpStatusCode.Conflict => (null, "The conversation is busy. Send one message at a time."),
             _ => (null, "The assistant is unavailable."),
         };
+    }
+
+    /// <summary>
+    /// A 429 means either that the conversation is used up or that the customer is sending too
+    /// fast. Only the first is a reason to start a new conversation; anything unclear is treated
+    /// as the second, which a new conversation would not fix.
+    /// </summary>
+    private static async Task<bool> IsConversationExhaustedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var problem = await response.Content.ReadFromJsonAsync<ProblemReason>(cancellationToken);
+            return problem?.Reason == "conversation_budget_exhausted";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }

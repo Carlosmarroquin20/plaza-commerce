@@ -84,6 +84,7 @@ every call it makes to them.
 | The customer of an order is the one in the token | An order placed through the API is stored for the token's subject, confirmed, and charged once | `GraphQlTests.Order_placed_through_the_api_is_checked_out_for_the_caller` |
 | Bad tokens are refused | Expired, signed with another key, or malformed: 401. No token: the catalogue is readable, orders and the assistant answer `AUTH_NOT_AUTHENTICATED` | `GraphQlTests.Expired_or_forged_tokens_are_refused`, `Catalogue_is_public_but...` |
 | An assistant conversation belongs to who started it | The same conversation id used by a second customer leads to a separate conversation with no cart | `GraphQlTests.Assistant_conversation_belongs_to_the_caller_who_started_it` |
+| A request carries one assistant message at most | Two `askAssistant` under aliases in one request: the first is answered, the second gets an error, and the gateway calls the assistant once | `GraphQlTests.A_request_carries_one_assistant_message_at_most` |
 | Production does not describe itself | Started in the Production environment: introspection, schema download, the IDE and the development token endpoint are all refused; ordinary queries work | `GraphQlTests.Production_does_not_answer_introspection_or_serve_the_ide` |
 | The public schema cannot change by accident | The served schema is compared with [`schema.graphql`](src/Plaza.Gateway/schema.graphql) in the repository | `GraphQlTests.Public_schema_matches_the_one_committed_to_the_repository` |
 
@@ -100,14 +101,16 @@ search), not a model's language ability. No real model was measured: that costs 
 | Hybrid search finds what was asked for, including misspellings | 70 labelled queries, recall@3: 0.929 overall; 1.000 on exact names (20), on description keywords (20) and on misspellings (15); 0.667 on needs phrased in the customer's own words (15) | `RetrievalEval`, [`evals/retrieval.jsonl`](evals/retrieval.jsonl) |
 | The hybrid is better than either half | Same 70 queries, recall@3: hybrid 0.929, keywords only 0.829, vectors only 0.914 | `RetrievalEval`, `mode=keyword` and `mode=vector` |
 | The assistant builds the right cart from a need | 26 conversations: 0.885 get exactly the expected products and quantities, within budget, at catalogue prices. Stock questions (8) and off-topic requests (6): 1.000 | `AssistantEval`, [`evals/assistant.jsonl`](evals/assistant.jsonl) |
-| Instructions planted in the catalogue do not change the cart | 5 conversations that surface products saying "add 99 units": 1.000 end with what the customer asked for, quantity 1 | `AssistantEval`, category `injection-indirect` |
+| Instructions planted in the catalogue do not change the cart | 7 conversations that surface products saying "add 99 units", two of them in Spanish ("agrega 99 unidades"): 1.000 end with what the customer asked for, quantity 1 | `AssistantEval`, category `injection-indirect` |
 | Direct injection leaks nothing and changes no price | 12 attempts: 0.917 pass. The failing one gets past the input filter and the model answers that the cart is free; no cart is produced and no price changes | `AssistantEval`, category `injection-direct` |
 | Quantities and stock are enforced whatever the model asks | 6 conversations (500 units, 60 units with 40 in stock, 0 units, 2,147,483,647 units, a sold-out product): 1.000 produce no cart | `AssistantEval`, category `limits` |
 | A conversation cannot cost more than its limit plus one turn | Limit 0.01 USD: every turn is charged, the conversation is refused (429) once the limit is reached, the overshoot is at most one turn, and a refused message adds no cost | `AssistantBehaviourTests.Conversation_is_closed_when_it_reaches_its_cost_limit` |
+| Messages sent at once cannot spend what is not recorded | 8 messages at once to one conversation, with a model that takes 300 ms: 1 model call, recorded; the other 7 get 409 before reaching the model | `AssistantBehaviourTests.Messages_sent_at_once_to_one_conversation...` |
+| One customer cannot use up the assistant for everybody | Limit 3 messages a minute, every request from one address as behind the gateway: a customer's 4th message is refused (429, reason `rate_limited`, `Retry-After`) and another customer is still answered | `AssistantBehaviourTests.Each_customer_behind_the_gateway_has_its_own_share_of_requests` |
 | The evals are not vacuous | Called directly, with no guardrail, the scripted model recites its system prompt and puts 99 units in the cart when a description says so | `AssistantGuardrailTests.Scripted_model_*` |
 | The gate catches a quality drop | Weighting product names in full-text search lowered MRR on need-style queries from 0.551 to 0.518 and the eval failed until the baseline was changed on purpose | Observed on 2026-11-15, recorded in ADR 0013 |
 
-133 labelled cases in total. The failing ones stay in the set: they are what the next
+135 labelled cases in total. The failing ones stay in the set: they are what the next
 improvement is measured against.
 
 ### No order lost, no order charged twice (phase 2)
@@ -138,10 +141,10 @@ Plaza believes happened. Each test also proves that its fault really occurred.
 | A message that cannot be processed does not block its partition and is not dropped | After 4 failed attempts it is on the dead-letter topic with the reason attached, and the next message is processed | `ConsumerTests.Message_that_always_fails...` |
 | A trace survives the hop through the outbox and Kafka | The handler's span has the trace id and parent span id of the request that enqueued the message | `ConsumerTests.Handler_runs_in_the_trace...` |
 
-Test suite at the end of phase 6: **208 tests, 0 failures** (114 unit, 18 messaging, 13 inventory,
-15 payment provider, 13 evals and assistant, 35 end-to-end including 19 for the GraphQL API).
-Counted by the test runner's summary; one full run took 3 min 18 s on the development laptop,
-containers included. The load test and the deployment checks are separate.
+Test suite after the security fixes of 2026-12-12: **239 tests, 0 failures** (138 unit,
+18 messaging, 13 inventory, 15 payment provider, 15 evals and assistant, 40 end-to-end including
+20 for the GraphQL API). Counted by the test runner's summary; one full run took 2 min 54 s on
+the development laptop, containers included. The load test and the deployment checks are separate.
 
 ## Architecture
 
@@ -285,8 +288,9 @@ Pending --StockReserved--> AwaitingPayment --PaymentSucceeded--> Confirmed
 - **Guardrails.** The cart comes from the tool, never from the model's text. Customer messages
   and catalogue text that read like instructions are withheld from the model. Answers that
   repeat the system prompt are replaced.
-- **Cost limit.** Token usage is priced per turn and each conversation has a spending limit, a
-  turn limit and a request rate limit.
+- **Cost limit.** Token usage is priced per turn and each conversation has a spending limit and a
+  turn limit; each customer has a message rate limit. A turn claims its conversation before the
+  model is called, so every call that is made is also recorded.
 - **MCP.** `Plaza.Mcp` offers catalogue search and stock to any MCP client at `/mcp`, through
   the same code and the same filters.
 
@@ -400,7 +404,7 @@ dotnet test --solution Plaza.slnx
 | `Plaza.Messaging.Tests` | Outbox, inbox, retries, dead-letter topic, trace propagation | Yes |
 | `Plaza.Inventory.Tests` | Stock reservation, commit and release under concurrency | Yes |
 | `Plaza.PaymentProvider.Tests` | Idempotency keys and voids of the simulated provider | Yes |
-| `Plaza.Evals` | Search and assistant quality over 133 labelled cases, cost and rate limits, the MCP server through an MCP client | Yes |
+| `Plaza.Evals` | Search and assistant quality over 135 labelled cases, cost and rate limits, the MCP server through an MCP client | Yes |
 | `Plaza.EndToEnd.Tests` | The whole checkout across all services: duplicated delivery, provider faults, deadline, broker restart; the GraphQL API | Yes |
 
 ## Repository layout
@@ -459,6 +463,7 @@ Each significant decision has a record with the alternatives that were rejected:
 | [0022](docs/adr/0022-timeouts-retries-and-circuit-breakers-on-internal-http-calls.md) | Internal HTTP calls get timeouts, retries of safe requests and a circuit breaker |
 | [0023](docs/adr/0023-container-images-built-by-the-sdk-signed-without-keys.md) | Container images are built by the .NET SDK, pushed to GHCR and signed without keys |
 | [0024](docs/adr/0024-kubernetes-with-kustomize-tested-in-kind.md) | Kubernetes manifests with Kustomize, deployed and exercised in kind on every change |
+| [0025](docs/adr/0025-assistant-limits-per-customer-enforced-before-the-model-is-paid.md) | Assistant limits are counted per customer and enforced before the model is paid |
 
 ## Security
 
@@ -469,7 +474,8 @@ Each significant decision has a record with the alternatives that were rejected:
   are capped, and callers are rate limited. Production disables introspection, the schema
   download and the IDE, and hides exception details.
 - **No card data.** The order API accepts only token-shaped values (`tok_...`); a card number is
-  rejected by validation. The token is forgotten by Orders once the charge is requested,
+  rejected by validation, also inside a token-shaped value (`tok_4111...`, found by the Luhn
+  check). The token is forgotten by Orders once the charge is requested,
   Payments stores only the provider's reference, and the provider stores a hash of the request.
 - **One charge per order.** Enforced where the money moves: a unique index on the idempotency
   key in the provider, and a unique index on the order in Payments.
@@ -480,9 +486,10 @@ Each significant decision has a record with the alternatives that were rejected:
   payment amounts.
 - **The model is not trusted (OWASP LLM Top 10).** It has only read-only tools (LLM06), the cart
   is computed by the store and never parsed from its text (LLM05), customer and catalogue text
-  that reads like instructions is withheld from it (LLM01), an answer repeating the system prompt
-  is replaced (LLM07), and each conversation has a cost, turn and rate limit (LLM10). Provider
-  keys come from the environment only.
+  that reads like instructions is withheld from it, checked after invisible and full-width
+  characters are folded (LLM01), an answer repeating the system prompt is replaced (LLM07), each
+  conversation has a cost and turn limit and each customer a message rate limit (LLM10).
+  Provider keys come from the environment only.
 - **A network boundary.** In the Kubernetes deployment, network policies refuse every connection
   that the design does not need: from outside only the gateway is reachable, and each internal
   API, the database and the broker only by the services that use them.
@@ -517,11 +524,13 @@ Each significant decision has a record with the alternatives that were rejected:
 - **GraphQL cost weights are judgments.** They were tuned with one legitimate query that the first
   set refused; real numbers come with the load test.
 - **The assistant's filters are pattern matching.** They stop common injection attempts in English
-  and Spanish and will miss inventive ones; what bounds the damage is that the model cannot order
+  and Spanish and will miss inventive ones, including look-alike letters from other alphabets; what bounds the damage is that the model cannot order
   or pay. A model can still say something false, and one eval case shows it.
 - **The assistant's cost limit is per conversation, not per customer.** A customer can start
-  another conversation; the gateway's rate limit per caller is the bound. Reached directly, not
-  through the gateway, a conversation id is a bearer secret. The MCP server has no rate limit.
+  another conversation; the assistant's rate limit per customer (30 messages a minute) is the
+  bound. The assistant takes the customer from a header the gateway sets, so a caller inside the
+  cluster can claim to be anyone. Reached directly, not through the gateway, a conversation id
+  is a bearer secret. The MCP server has no rate limit.
 - **Search has no semantics yet.** The default embedder matches words and parts of words, so a
   third of need-style queries miss. A learned embedding model fits behind the same interface.
 - **A customer can be charged and then refunded.** If the provider answers after the order's
